@@ -474,3 +474,43 @@ table.tbl tbody tr:hover{background:var(--chip)}
   .toast-stack{bottom:86px;right:12px;left:12px;max-width:none}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* Sheet Review, Bulk Edit, Decision Pills & Mistake Coach */
+.modal.wide{width:min(1040px,96vw);max-height:92vh}
+.dec-pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.dec-pill{
+  padding:6px 11px;border-radius:999px;font-size:.73rem;font-weight:700;cursor:pointer;
+  border:1px solid var(--line-s);background:var(--surface-2);color:var(--dim);transition:.14s;
+}
+.dec-pill:hover{color:var(--text);border-color:var(--accent)}
+.dec-pill.on{background:rgba(var(--win-rgb),.18);border-color:var(--win);color:var(--win)}
+.dec-pill.bad.on{background:rgba(var(--loss-rgb),.18);border-color:var(--loss);color:var(--loss)}
+.bulk-bar{
+  background:var(--t-accent);border:1px solid rgba(var(--accent-rgb),.45);border-radius:16px;
+  padding:12px 14px;margin-bottom:13px;display:flex;flex-direction:column;gap:10px;
+}
+.bulk-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end}
+.bulk-grid .fg{margin:0}
+.bulk-grid label{font-size:.62rem}
+.bulk-grid input,.bulk-grid select{padding:7px 8px;font-size:.76rem;border-radius:8px}
+.sr-tbl select,.sr-tbl input[type="text"]{
+  width:100%;min-width:104px;padding:5px 7px;border-radius:7px;border:1px solid var(--line-s);
+  background:var(--surface-2);font-size:.74rem;color:var(--text);outline:none;
+}
+.sr-tbl input[type="text"]{min-width:155px}
+.sr-tbl select:focus,.sr-tbl input[type="text"]:focus{border-color:var(--accent)}
+.lever-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.lever-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:16px;
+  display:flex;flex-direction:column;gap:8px;border-top:3px solid var(--accent);
+}
+.lever-card.win{border-top-color:var(--win)}
+.lever-card.loss{border-top-color:var(--loss)}
+.lever-card b{font-size:.92rem}
+.lever-card p{font-size:.76rem;color:var(--dim);line-height:1.4}
+.lever-gain{font-family:'Plus Jakarta Sans',sans-serif;font-size:1.18rem;font-weight:800;margin-top:auto}
+.row-chk{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
+@media(max-width:960px){
+  .bulk-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lever-grid{grid-template-columns:minmax(0,1fr)}
+}

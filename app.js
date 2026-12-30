@@ -50,6 +50,37 @@
     { id: 'rw5', title: 'Overtrade → 30 min chart replay review', req: 'Penalty rule', kind: 'penalty' }
   ];
 
+  const DECISIONS = ['Planned', 'Impulsive', 'FOMO', 'Revenge', 'Boredom', 'Averaged Down'];
+  const MISTAKES = ['None', 'Entered Early', 'No Stop-Loss', 'Cut Winner Early', 'Held Loser Too Long', 'Over-sized', 'Traded Lunch Chop', 'Chased Candle', 'Revenge Entry', 'Fought Trend'];
+  const MISTAKE_FIXES = {
+    'Entered Early': 'Wait for candle close confirmation before clicking Buy/Sell.',
+    'No Stop-Loss': 'Place a hard system SL immediately on entry — never mental SL.',
+    'Cut Winner Early': 'Trail SL to breakeven at 1R and let winners reach at least 1:2.',
+    'Held Loser Too Long': 'Respect initial SL strictly; never hope a red option comes back.',
+    'Over-sized': 'Use the Risk Calculator before entry so max loss stays ≤1.5% capital.',
+    'Traded Lunch Chop': 'Set an alarm lock from 12:00–1:30 PM — step away from the screen.',
+    'Chased Candle': 'Never buy extended green/red spikes; wait for VWAP/EMA pullback.',
+    'Revenge Entry': 'Mandatory 15-min walk away after any red trade before re-entering.',
+    'Fought Trend': 'Only trade with higher-timeframe (15m) trend & VWAP side.'
+  };
+  function isUnreviewed(t) { return !t.decision && (!t.mistake || t.mistake === '') && !(t.reason || '').trim(); }
+  function getSheetTrades(imp) {
+    return state.trades.filter(t => (imp.id && t.importId === imp.id) || (imp.name && t.source === imp.name));
+  }
+  function calcMistakeStats(trades) {
+    const map = {};
+    trades.forEach(t => {
+      const mk = t.mistake && t.mistake !== 'None' ? t.mistake : null;
+      if (mk) { (map[mk] = map[mk] || []).push(t); }
+    });
+    return Object.keys(map).map(k => Object.assign({ name: k, fix: MISTAKE_FIXES[k] || 'Tag this carefully and write a pre-entry rule.' }, calcStats(map[k]))).sort((a, b) => a.net - b.net);
+  }
+  function calcDecisionStats(trades) {
+    const map = {};
+    trades.forEach(t => { const d = t.decision || 'Unreviewed'; (map[d] = map[d] || []).push(t); });
+    return Object.keys(map).map(k => Object.assign({ name: k }, calcStats(map[k]))).sort((a, b) => b.net - a.net);
+  }
+
   const ui = {
     view: 'home',
     range: 'ALL',
@@ -57,6 +88,8 @@
     ruleDate: localDay(),
     jFilter: 'all',
     jQuery: '',
+    selectedIds: {},
+    reviewImportId: null,
     search: '',
     pendingRawRows: null,
     pendingRows: null,
@@ -842,6 +875,7 @@
       { id: 'analytics', label: 'CE/PE & Time Edge', ico: 'fa-chart-line', col: 'sky' },
       { id: 'import', label: 'Import Excel', ico: 'fa-file-excel', col: 'emerald' },
       { id: 'targets', label: '5-Year Targets', ico: 'fa-bullseye', col: 'pink' },
+      { id: 'coach', label: 'Mistake Coach', ico: 'fa-brain', col: 'loss', badge: (function(){var u=state.trades.filter(isUnreviewed).length;return u?u+' new':'';})(), hot: true },
       { id: 'rules', label: 'Rules & Streaks', ico: 'fa-shield-halved', col: 'amber', badge: xp.streak ? `🔥 ${xp.streak}d` : '', hot: true },
       { id: 'rewards', label: 'XP & Rewards', ico: 'fa-trophy', col: 'amber', badge: `LV ${xp.rank.lv}` },
       { id: 'journal', label: 'Tradebook', ico: 'fa-book-open', col: 'win', badge: String(state.trades.length) }
@@ -872,7 +906,7 @@
   function syncBnav() {
     document.querySelectorAll('#bnav .bn[data-v]').forEach(b => {
       const v = b.getAttribute('data-v');
-      b.classList.toggle('active', v === ui.view || (v === 'more' && ['import', 'targets', 'rules', 'rewards', 'journal'].includes(ui.view)));
+      b.classList.toggle('active', v === ui.view || (v === 'more' && ['import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
     });
   }
   function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
@@ -888,6 +922,7 @@
     else if (view === 'targets') renderTargets(root);
     else if (view === 'rules') renderRules(root);
     else if (view === 'rewards') renderRewards(root);
+    else if (view === 'coach') renderCoach(root);
     else if (view === 'journal') renderJournal(root);
     window.scrollTo(0, 0);
   }
@@ -1183,7 +1218,11 @@
       ${ui.pendingHeaders.length ? renderMapperHTML() : ''}
       <div class="card">
         <div class="sec-h" style="margin-top:0"><h2>Import History</h2></div>
-        ${state.imports.length ? state.imports.map(i => `<div class="row-item"><span class="ico sm emerald"><i class="fas fa-file-excel"></i></span><div class="ri-m"><b>${esc(i.name)} ${i.driveFileId ? '<span class="tag win" style="margin-left:4px"><i class="fab fa-google-drive"></i> Drive</span>' : ''}</b><small>${i.rows} trades · ${fmtDate((i.at || '').split('T')[0])}${i.folderPath ? ' · ' + esc(i.folderPath) : ''}</small></div>${i.driveFileId ? `<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.74rem" onclick="TK.downloadDriveFile('${esc(i.driveFileId)}','${esc(i.name)}')"><i class="fas fa-download"></i></button>` : ''}<b class="tabular ${i.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(i.pnl, true)}</b></div>`).join('') : '<p class="txt-dim">No sheets imported yet.</p>'}
+        ${state.imports.length ? state.imports.map(i => {
+          const stList = getSheetTrades(i);
+          const unrev = stList.filter(isUnreviewed).length;
+          return `<div class="row-item" style="flex-wrap:wrap"><span class="ico sm emerald"><i class="fas fa-file-excel"></i></span><div class="ri-m"><b>${esc(i.name)} ${i.driveFileId ? '<span class="tag win" style="margin-left:4px"><i class="fab fa-google-drive"></i> Drive</span>' : ''} ${unrev ? `<span class="tag amber">${unrev} to tag</span>` : stList.length ? '<span class="tag win">Reviewed ✓</span>' : ''}</b><small>${stList.length || i.rows} trades · ${fmtDate((i.at || '').split('T')[0])}${i.folderPath ? ' · ' + esc(i.folderPath) : ''}</small></div><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="btn prim sm" onclick="TK.openSheetReview('${esc(i.id)}')"><i class="fas fa-pen-to-square"></i> Edit Sheet</button>${i.driveFileId ? `<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.74rem" title="Download from Drive" onclick="TK.downloadDriveFile('${esc(i.driveFileId)}','${esc(i.name)}')"><i class="fas fa-download"></i></button>` : ''}<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.72rem" title="Delete sheet & trades" onclick="TK.deleteImportSheet('${esc(i.id)}')"><i class="fas fa-trash"></i></button><b class="tabular ${i.pnl >= 0 ? 'txt-win' : 'txt-loss'}" style="min-width:74px;text-align:right">${fmtINR(i.pnl, true)}</b></div></div>`;
+        }).join('') : '<p class="txt-dim">No sheets imported yet.</p>'}
       </div>`;
   }
 
@@ -1377,13 +1416,15 @@
         });
       });
     }
+    const newImpId = 'imp_' + Date.now();
     let added = 0, skipped = 0, totalPnl = 0;
     candidate.forEach(t => {
       const k = `${t.date}|${t.time}|${t.symbol}|${t.qty}|${t.pnl}`;
       if (skipDup && existKeys.has(k)) { skipped++; return; }
+      t.importId = newImpId; t.decision = t.decision || ''; t.mistake = t.mistake || ''; t.reason = t.reason || '';
       existKeys.add(k); state.trades.push(t); added++; totalPnl = round2(totalPnl + t.pnl);
     });
-    const impEntry = { id: 'imp_' + Date.now(), name: ui.pendingFileName, at: new Date().toISOString(), rows: added, pnl: totalPnl };
+    const impEntry = { id: newImpId, name: ui.pendingFileName, at: new Date().toISOString(), rows: added, pnl: totalPnl };
     const rawMeta = ui.pendingFileMeta;
     state.imports.unshift(impEntry); state.xpBonus = (state.xpBonus || 0) + Math.min(200, added * 5); state.isDemo = false;
     saveState(); ui.pendingRows = null; ui.pendingHeaders = []; ui.pendingFileMeta = null;
@@ -1392,8 +1433,9 @@
         .then(res => { if (res && res.success && res.fileId) { impEntry.driveFileId = res.fileId; impEntry.folderPath = res.folderPath || ''; saveState(); toast('Sheet archived to Google Drive!', 'win'); } }).catch(() => {});
     }
     fireConfetti();
-    toast(`Imported ${added} ${useFIFO ? 'paired ' : ''}trades${skipped ? ` (${skipped} skipped)` : ''}!`, 'win');
-    nav('analytics');
+    toast(`Imported ${added} ${useFIFO ? 'paired ' : ''}trades — tag decisions below!`, 'win');
+    nav('import');
+    if (added > 0) setTimeout(() => openSheetReview(newImpId), 120);
   }
   function downloadSampleCSV() {
     const csv = ['Date,Entry Time,Exit Time,Symbol,Side,Option Type,Qty,Buy Price,Sell Price,Charges,Net P&L',
@@ -1507,11 +1549,16 @@
     let list = state.trades.slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
     if (ui.jFilter === 'win') list = list.filter(t => t.pnl > 0);
     else if (ui.jFilter === 'loss') list = list.filter(t => t.pnl < 0);
+    else if (ui.jFilter === 'review') list = list.filter(isUnreviewed);
+    else if (ui.jFilter === 'impulsive') list = list.filter(t => ['Impulsive', 'FOMO', 'Revenge', 'Boredom'].includes(t.decision) || (t.mistake && t.mistake !== 'None'));
     else if (['CE', 'PE', 'SELL'].includes(ui.jFilter)) list = list.filter(t => ui.jFilter === 'SELL' ? t.side === 'SELL' : t.optType === ui.jFilter);
-    if (q) list = list.filter(t => [t.symbol, t.setup, t.grade, t.mood, t.notes, t.optType, t.side, t.date].join(' ').toLowerCase().includes(q));
+    if (q) list = list.filter(t => [t.symbol, t.setup, t.grade, t.mood, t.decision, t.mistake, t.reason, t.notes, t.optType, t.side, t.date, t.source].join(' ').toLowerCase().includes(q));
+    const selIds = Object.keys(ui.selectedIds).filter(id => ui.selectedIds[id]);
+    const unrevN = state.trades.filter(isUnreviewed).length;
     root.innerHTML = `
-      <div class="ph"><div><h1>Tradebook Journal</h1><p>${list.length} of ${state.trades.length} trades shown · Click any row to edit or attach a chart screenshot.</p></div>
+      <div class="ph"><div><h1>Tradebook Journal</h1><p>${list.length} of ${state.trades.length} trades shown · Check boxes to bulk-edit decisions/mistakes, or click any row.</p></div>
         <div class="ph-actions">
+          <button type="button" class="btn" onclick="TK.nav('coach')"><i class="fas fa-brain txt-loss"></i> Mistake Coach</button>
           <button type="button" class="btn" onclick="TK.exportCSV()"><i class="fas fa-download"></i> CSV</button>
           <button type="button" class="btn" onclick="TK.exportJSON()"><i class="fas fa-database"></i> Backup</button>
           <button type="button" class="btn" onclick="document.getElementById('restoreFile').click()"><i class="fas fa-upload"></i> Restore</button>
@@ -1520,19 +1567,176 @@
           <button type="button" class="btn prim" onclick="TK.openTradeModal()"><i class="fas fa-plus"></i> Log</button>
         </div>
       </div>
+      ${selIds.length ? `<div class="bulk-bar pop">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <b><i class="fas fa-check-double txt-amber"></i> ${selIds.length} trade(s) selected — Bulk Edit</b>
+          <div style="display:flex;gap:6px"><button type="button" class="btn sm loss-btn" onclick="TK.deleteSelectedTrades()"><i class="fas fa-trash"></i> Delete Selected</button><button type="button" class="btn sm" onclick="TK.clearSelection()">Cancel</button></div>
+        </div>
+        <div class="bulk-grid">
+          <div class="fg"><label>Decision</label><select id="jb_dec"><option value="">— No change —</option>${DECISIONS.map(d => `<option>${d}</option>`).join('')}</select></div>
+          <div class="fg"><label>Mistake Tag</label><select id="jb_mis"><option value="">— No change —</option>${MISTAKES.map(m => `<option>${m}</option>`).join('')}</select></div>
+          <div class="fg"><label>Grade</label><select id="jb_grd"><option value="">— No change —</option>${['A+', 'B', 'C', 'Impulse'].map(g => `<option>${g}</option>`).join('')}</select></div>
+          <div class="fg"><label>Mood</label><select id="jb_mood"><option value="">— No change —</option>${['Calm', 'Confident', 'Anxious', 'FOMO', 'Revenge', 'Tired'].map(m => `<option>${m}</option>`).join('')}</select></div>
+          <div class="fg"><label>Shared Reason</label><input id="jb_rsn" placeholder="Optional reason for all"></div>
+          <button type="button" class="btn prim sm" style="height:34px" onclick="TK.applyJournalBulk()"><i class="fas fa-bolt"></i> Apply</button>
+        </div>
+      </div>` : ''}
       <div class="card" style="margin-bottom:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px">
-        <div class="chips">${[['all', 'All'], ['win', 'Winners'], ['loss', 'Losers'], ['CE', 'CE'], ['PE', 'PE'], ['SELL', 'Short']].map(f => `<button type="button" class="chip ${ui.jFilter === f[0] ? 'active' : ''}" onclick="TK.setJFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
-        <input id="jSearchInp" type="search" value="${esc(ui.jQuery)}" placeholder="Filter symbol, grade, setup…" oninput="TK.setJQuery(this.value)" style="margin-left:auto;min-width:200px;padding:7px 12px;border-radius:999px;border:1px solid var(--line-s);background:var(--surface-2);font-size:.8rem;outline:none">
+        <div class="chips">${[['all', 'All'], ['review', `Needs Review (${unrevN})`], ['impulsive', 'Impulsive / Mistakes'], ['win', 'Winners'], ['loss', 'Losers'], ['CE', 'CE'], ['PE', 'PE'], ['SELL', 'Short']].map(f => `<button type="button" class="chip ${ui.jFilter === f[0] ? 'active' : ''}" onclick="TK.setJFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
+        <input id="jSearchInp" type="search" value="${esc(ui.jQuery)}" placeholder="Filter symbol, mistake, reason…" oninput="TK.setJQuery(this.value)" style="margin-left:auto;min-width:200px;padding:7px 12px;border-radius:999px;border:1px solid var(--line-s);background:var(--surface-2);font-size:.8rem;outline:none">
       </div>
-      <div class="card" style="padding:10px 14px">${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Time</th><th>Symbol</th><th>Side/Type</th><th>Grade</th><th>Hold</th><th>Qty</th><th style="text-align:right">Net P&amp;L</th></tr></thead><tbody>${list.map(t => {
-        const hm = t.holdMins != null ? t.holdMins : calcHoldMins(t.time, t.exitTime);
-        return `<tr style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><td class="tabular">${fmtDate(t.date)}</td><td class="tabular txt-dim">${esc(t.time || '—')}</td><td><b>${esc(t.symbol)}</b> ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</td><td><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}">${esc(t.side || 'BUY')} ${esc(t.optType)}</span></td><td><span class="tag ${t.grade === 'A+' ? 'win' : t.grade === 'Impulse' ? 'loss' : ''}">${esc(t.grade || '—')}</span></td><td class="tabular txt-dim">${hm != null ? hm + 'm' : '—'}</td><td class="tabular">${t.qty}</td><td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td></tr>`;
+      <div class="card" style="padding:10px 14px">${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:28px"><input type="checkbox" class="row-chk" ${list.length && list.every(t => ui.selectedIds[t.id]) ? 'checked' : ''} onchange="TK.toggleSelectAll(this.checked)"></th><th>Date</th><th>Symbol</th><th>Decision / Mistake</th><th>Grade</th><th>Reason / Note</th><th style="text-align:right">Net P&amp;L</th></tr></thead><tbody>${list.map(t => {
+        const badDec = ['Impulsive', 'FOMO', 'Revenge', 'Boredom', 'Averaged Down'].includes(t.decision);
+        return `<tr>
+          <td><input type="checkbox" class="row-chk" ${ui.selectedIds[t.id] ? 'checked' : ''} onchange="TK.toggleSelectOne('${t.id}',this.checked)"></td>
+          <td class="tabular" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${fmtDate(t.date)}<div class="txt-dim" style="font-size:.66rem">${esc(t.time || '—')}</div></td>
+          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><b>${esc(t.symbol)}</b><div><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}" style="font-size:.6rem;padding:1px 6px">${esc(t.side || 'BUY')} ${esc(t.optType)}</span> ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</div></td>
+          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${t.decision ? `<span class="tag ${badDec ? 'loss' : 'win'}">${esc(t.decision)}</span>` : '<span class="tag amber">Tag?</span>'}${t.mistake && t.mistake !== 'None' ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.6rem">${esc(t.mistake)}</span></div>` : ''}</td>
+          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="tag ${t.grade === 'A+' ? 'win' : t.grade === 'Impulse' ? 'loss' : ''}">${esc(t.grade || '—')}</span></td>
+          <td style="cursor:pointer;max-width:210px;font-size:.73rem;color:var(--dim)" onclick="TK.openTradeModal('${t.id}')">${esc((t.reason || t.notes || '—').slice(0, 70))}</td>
+          <td style="text-align:right;font-weight:800;cursor:pointer" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}" onclick="TK.openTradeModal('${t.id}')">${fmtINR(t.pnl, true)}</td>
+        </tr>`;
       }).join('')}</tbody></table></div>` : '<div class="empty"><i class="fas fa-book-open"></i><h3>No matching trades</h3></div>'}</div>`;
+  }
+
+
+  /* ===================== SHEET REVIEW & BULK EDITOR ===================== */
+  function openSheetReview(importId) {
+    const imp = state.imports.find(x => x.id === importId);
+    if (!imp) { toast('Sheet not found', 'loss'); return; }
+    ui.reviewImportId = importId;
+    const rows = getSheetTrades(imp);
+    const s = calcStats(rows);
+    const unrev = rows.filter(isUnreviewed).length;
+    openModal(`
+      <div class="modal-head">
+        <div><h2><i class="fas fa-table-list txt-amber"></i> Review Sheet: ${esc(imp.name)}</h2><div class="txt-dim" style="font-size:.76rem">${rows.length} trades · Net <b class="${s.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(s.net, true)}</b> · WR ${Math.round(s.wr)}% · ${unrev} need tagging</div></div>
+        <button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="bulk-bar">
+        <div style="font-size:.78rem;font-weight:700"><i class="fas fa-wand-magic-sparkles txt-amber"></i> Apply to <u>ALL ${rows.length} trades</u> in this sheet at once (leave blank to skip a field):</div>
+        <div class="bulk-grid">
+          <div class="fg"><label>Decision</label><select id="sr_dec"><option value="">— Skip —</option>${DECISIONS.map(d => `<option>${d}</option>`).join('')}</select></div>
+          <div class="fg"><label>Mistake Tag</label><select id="sr_mis"><option value="">— Skip —</option>${MISTAKES.map(m => `<option>${m}</option>`).join('')}</select></div>
+          <div class="fg"><label>Grade</label><select id="sr_grd"><option value="">— Skip —</option>${['A+', 'B', 'C', 'Impulse'].map(g => `<option>${g}</option>`).join('')}</select></div>
+          <div class="fg"><label>Mood</label><select id="sr_mood"><option value="">— Skip —</option>${['Calm', 'Confident', 'Anxious', 'FOMO', 'Revenge', 'Tired'].map(m => `<option>${m}</option>`).join('')}</select></div>
+          <div class="fg"><label>Shared Reason / Note</label><input id="sr_rsn" placeholder="e.g. Morning expiry session"></div>
+          <button type="button" class="btn prim sm" style="height:34px" onclick="TK.applySheetBulk('${esc(importId)}')"><i class="fas fa-bolt"></i> Apply All</button>
+        </div>
+      </div>
+      <div class="tbl-wrap sr-tbl" style="max-height:52vh;overflow-y:auto">
+        <table class="tbl">
+          <thead><tr><th>Date / Sym</th><th style="text-align:right">P&amp;L</th><th>Decision</th><th>Mistake</th><th>Grade</th><th>Why / Reason</th></tr></thead>
+          <tbody>
+            ${rows.map(t => `<tr>
+              <td style="min-width:140px"><b>${esc(t.symbol)}</b><div class="txt-dim" style="font-size:.66rem">${fmtDate(t.date)} · ${esc(t.time || '—')}</div></td>
+              <td style="text-align:right;font-weight:800;white-space:nowrap" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+              <td><select onchange="TK.inlineEdit('${t.id}','decision',this.value)"><option value="">Select…</option>${DECISIONS.map(d => `<option ${t.decision === d ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
+              <td><select onchange="TK.inlineEdit('${t.id}','mistake',this.value)"><option value="">Select…</option>${MISTAKES.map(m => `<option ${t.mistake === m ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
+              <td><select style="min-width:76px" onchange="TK.inlineEdit('${t.id}','grade',this.value)">${['A+', 'B', 'C', 'Impulse'].map(g => `<option ${t.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</select></td>
+              <td><input type="text" value="${esc(t.reason || '')}" placeholder="Why did I take this?" onchange="TK.inlineEdit('${t.id}','reason',this.value)"></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between">
+        <button type="button" class="btn" onclick="TK.closeModal();TK.nav('coach')"><i class="fas fa-brain txt-loss"></i> Analyze Mistakes</button>
+        <button type="button" class="btn win-btn" onclick="TK.closeModal();TK.nav(ui.view);toast('Sheet changes saved & synced!','win')"><i class="fas fa-check"></i> Done</button>
+      </div>
+    `);
+    document.getElementById('mainModalInner').classList.add('wide');
+  }
+
+  /* ===================== MISTAKE COACH & TARGET ACTION PLAN ===================== */
+  function renderCoach(root) {
+    const trades = filterTradesByRange(state.trades, ui.range);
+    const s = calcStats(trades);
+    const mistakes = calcMistakeStats(trades);
+    const decs = calcDecisionStats(trades);
+    const planned = calcStats(trades.filter(t => t.decision === 'Planned'));
+    const impulsive = calcStats(trades.filter(t => ['Impulsive', 'FOMO', 'Revenge', 'Boredom', 'Averaged Down'].includes(t.decision)));
+    const top2Loss = mistakes.slice(0, 2).reduce((sum, m) => sum + (m.net < 0 ? Math.abs(m.net) : 0), 0);
+    const improvedNet = round2(s.net + top2Loss);
+    const unrev = state.trades.filter(isUnreviewed).length;
+
+    // Target Gap & Top 3 Concrete Levers
+    const curYear = new Date().getFullYear();
+    const curTarget = state.targets.find(t => t.year === curYear) || state.targets[0];
+    const yrPnl = curTarget ? round2(state.trades.filter(t => t.date.startsWith(String(curTarget.year))).reduce((a, b) => a + b.pnl, 0)) : 0;
+    const td = curTarget ? yearTradingDays(curTarget.year, curTarget.holidays) : { remaining: 1, total: 245 };
+    const reqDaily = curTarget && td.remaining > 0 ? Math.max(0, Math.round((curTarget.target - yrPnl) / td.remaining)) : 0;
+    const actualAvgDaily = s.days ? Math.round(s.net / s.days) : 0;
+
+    const slots = calcTimeSlots(trades).filter(x => x.n > 0);
+    const worstSlot = slots.slice().sort((a, b) => a.net - b.net)[0];
+    const bestSlot = slots.slice().sort((a, b) => b.net - a.net)[0];
+    const cp = calcCePe(trades);
+    const leak = detectEmotionalLeaks(trades);
+    const levers = [];
+    if (mistakes.length && mistakes[0].net < 0) {
+      levers.push({ cls: 'loss', title: `1. Stop "${mistakes[0].name}"`, desc: mistakes[0].fix, gain: `+${fmtINR(Math.abs(mistakes[0].net))} saved` });
+    } else if (leak.revengeCount > 0 && leak.revengePnl < 0) {
+      levers.push({ cls: 'loss', title: '1. Eliminate Revenge Trades', desc: `You took ${leak.revengeCount} trade(s) within 10 min of a loss. Take a forced 15-min break after red trades.`, gain: `+${fmtINR(Math.abs(leak.revengePnl))} saved` });
+    } else {
+      levers.push({ cls: 'win', title: '1. Tag Your Mistakes', desc: 'Label trades inside Sheet Review or Tradebook so TradeKeep can quantify exact rupee leaks.', gain: `${unrev} untagged` });
+    }
+    if (worstSlot && worstSlot.net < 0) {
+      levers.push({ cls: 'loss', title: `2. Skip ${worstSlot.label} (${worstSlot.desc})`, desc: `Only ${Math.round(worstSlot.wr)}% win rate here across ${worstSlot.n} trades. Lock broker during this window.`, gain: `+${fmtINR(Math.abs(worstSlot.net))} saved` });
+    }
+    if (cp.winner && bestSlot) {
+      levers.push({ cls: 'win', title: `3. Double Down: ${cp.winner} @ ${bestSlot.label}`, desc: `Your strongest combo is ${cp.winner} buying during ${bestSlot.desc} (${fmtINR(bestSlot.net, true)}). Prioritize A+ setups here.`, gain: `Avg ${fmtINR(bestSlot.net / Math.max(1, bestSlot.n), true)}/trade` });
+    }
+
+    root.innerHTML = `
+      <div class="ph">
+        <div><h1>Mistake Coach &amp; Action Plan</h1><p>Turns your real trades into exact lessons so you stop bleeding money and hit your yearly targets.</p></div>
+        <div class="ph-actions">
+          <div class="chips">${['7D', '30D', '90D', '1Y', 'ALL'].map(r => `<button type="button" class="chip ${ui.range === r ? 'active' : ''}" onclick="TK.setRange('${r}')">${r}</button>`).join('')}</div>
+          ${unrev ? `<button type="button" class="btn prim sm" onclick="TK.setJFilter('review');TK.nav('journal')"><i class="fas fa-tags"></i> Tag ${unrev} Trades</button>` : ''}
+        </div>
+      </div>
+
+      <section class="hero-banner ${top2Loss > 0 ? 'is-loss' : 'is-win'}">
+        <div>
+          <div class="hero-pnl-lbl"><i class="fas fa-brain"></i> If You Cut Your Top 2 Mistakes</div>
+          <div class="hero-pnl tabular txt-win">${fmtINR(improvedNet, true)}</div>
+          <div class="hero-sub">
+            <span class="tag">Current Net: ${fmtINR(s.net, true)}</span>
+            <span class="tag loss">Recoverable Leak: +${fmtINR(top2Loss)}</span>
+          </div>
+        </div>
+        <div class="hero-pace">
+          <div class="hero-pace-row"><span>Your Actual Avg / Day</span><b class="${actualAvgDaily >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(actualAvgDaily, true)}</b></div>
+          <div class="hero-pace-row"><span>Required / Mon–Fri Day</span><b class="txt-amber tabular">${fmtINR(reqDaily)}</b></div>
+          <div class="hero-pace-row"><span class="txt-dim">Daily Target Gap</span><b class="${actualAvgDaily >= reqDaily ? 'txt-win' : 'txt-loss'} tabular">${actualAvgDaily >= reqDaily ? 'ON PACE ✓' : fmtINR(reqDaily - actualAvgDaily) + ' short'}</b></div>
+        </div>
+      </section>
+
+      <div class="sec-h" style="margin-top:4px"><h2>Top 3 Levers to Hit Your Target</h2></div>
+      <div class="lever-grid">${levers.map(l => `<div class="lever-card ${l.cls}"><b>${esc(l.title)}</b><p>${esc(l.desc)}</p><div class="lever-gain ${l.cls === 'loss' ? 'txt-loss' : 'txt-win'}">${esc(l.gain)}</div></div>`).join('')}</div>
+
+      <div class="grid-2" style="margin-bottom:16px">
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Planned vs Impulsive Trades</h2></div>
+          <div class="vs-cards">
+            <div class="vs-card winner"><span class="tag win">Planned</span><div class="hero-pnl tabular txt-win" style="font-size:1.45rem;margin-top:8px">${fmtINR(planned.net, true)}</div><small class="txt-dim">${planned.n} trades · ${Math.round(planned.wr)}% WR · Avg ${fmtINR(planned.n ? planned.net / planned.n : 0, true)}</small></div>
+            <div class="vs-card" style="border-color:rgba(var(--loss-rgb),.4);background:var(--t-loss)"><span class="tag loss">Impulsive / FOMO</span><div class="hero-pnl tabular txt-loss" style="font-size:1.45rem;margin-top:8px">${fmtINR(impulsive.net, true)}</div><small class="txt-dim">${impulsive.n} trades · ${Math.round(impulsive.wr)}% WR · Avg ${fmtINR(impulsive.n ? impulsive.net / impulsive.n : 0, true)}</small></div>
+          </div>
+          <div style="margin-top:12px">
+            ${decs.map(d => `<div class="row-item"><div class="ri-m"><b>${esc(d.name)}</b><small>${d.n} trades · ${Math.round(d.wr)}% WR</small></div><b class="tabular ${d.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(d.net, true)}</b></div>`).join('')}
+          </div>
+        </div>
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Past Mistakes Ranked by ₹ Cost</h2></div>
+          ${mistakes.length ? mistakes.map(m => `<div class="ins-item" style="margin-bottom:8px;border-color:rgba(var(--loss-rgb),.28)"><span class="ico sm loss"><i class="fas fa-triangle-exclamation"></i></span><div style="flex:1"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(m.name)}</b><b class="tabular ${m.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(m.net, true)}</b></div><span>${m.n} trade(s) · ${Math.round(m.wr)}% WR — <b>Fix:</b> ${esc(m.fix)}</span></div></div>`).join('') : '<div class="empty" style="padding:22px"><i class="fas fa-tags"></i><h3>No mistakes tagged yet</h3><p>Open any imported sheet via <b>Import Excel → Edit Sheet</b> or click a trade in Tradebook to tag Decision &amp; Mistake.</p></div>'}
+        </div>
+      </div>
+    `;
   }
 
   /* ===================== MODALS ===================== */
   function openModal(html) { document.getElementById('mainModalInner').innerHTML = html; document.getElementById('mainModal').classList.add('show'); }
-  function closeModal() { document.getElementById('mainModal').classList.remove('show'); ui.pendingShot = null; }
+  function closeModal() { document.getElementById('mainModal').classList.remove('show'); document.getElementById('mainModalInner').classList.remove('wide'); ui.pendingShot = null; }
 
   function openTradeModal(editId, presetDate) {
     const t = editId ? state.trades.find(x => x.id === editId) : null;
@@ -1563,7 +1767,20 @@
         <div class="fg"><label>Setup Grade</label><select id="tm_grade">${['A+', 'B', 'C', 'Impulse'].map(g => `<option ${t && t.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
         <div class="fg"><label>Mood</label><select id="tm_mood">${['Calm', 'Confident', 'Anxious', 'FOMO', 'Revenge', 'Tired'].map(m => `<option ${t && t.mood === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
       </div>
-      <div class="fg"><label>Journal Notes</label><textarea id="tm_notes" placeholder="Why did you enter? Did you follow your setup?">${esc(t ? t.notes || '' : '')}</textarea></div>
+      <div class="fg"><label>Trade Decision (1-tap)</label>
+        <input id="tm_decision" type="hidden" value="${esc(t ? (t.decision || '') : '')}">
+        <div class="dec-pills" id="tm_dec_pills">
+          ${DECISIONS.map(d => {
+            const bad = d !== 'Planned';
+            return `<button type="button" class="dec-pill ${bad ? 'bad' : ''} ${t && t.decision === d ? 'on' : ''}" onclick="TK.pickDecision('${d}',this)">${d}</button>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="frow">
+        <div class="fg"><label>Mistake Tag</label><select id="tm_mistake">${MISTAKES.map(m => `<option ${t && t.mistake === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+        <div class="fg"><label>Entry Reason / Logic</label><input id="tm_reason" value="${esc(t ? t.reason || '' : '')}" placeholder="e.g. VWAP rejection + volume spike"></div>
+      </div>
+      <div class="fg"><label>Post-Trade Lesson / Notes</label><textarea id="tm_notes" placeholder="What happened after entry? What would you do better next time?">${esc(t ? t.notes || '' : '')}</textarea></div>
       <div class="fg"><label>Chart Screenshot (Drive-synced when connected)</label><input id="tm_shot" type="file" accept="image/*" onchange="TK.pickShot(this.files[0])">${t && t.shotData ? `<img class="shot-thumb" src="${t.shotData}" onclick="TK.viewShot('${t.id}')" alt="Chart">` : (t && t.shotDriveId ? `<button type="button" class="btn sm" style="margin-top:6px" onclick="TK.viewShot('${t.id}')"><i class="fab fa-google-drive"></i> View Chart from Drive</button>` : '')}<div id="tm_shot_prev"></div></div>
       <div class="modal-foot" style="justify-content:${t ? 'space-between' : 'flex-end'}">
         ${t ? `<button type="button" class="btn loss-btn" onclick="TK.deleteTrade('${t.id}')"><i class="fas fa-trash"></i> Delete</button>` : ''}
@@ -1612,6 +1829,9 @@
       grossPnl: rawPnl !== '' ? round2(pnl + charges) : calc.gross, pnl,
       setup: document.getElementById('tm_setup').value.trim() || 'Discretionary',
       grade: document.getElementById('tm_grade').value, mood: document.getElementById('tm_mood').value,
+      decision: document.getElementById('tm_decision')?.value || '',
+      mistake: document.getElementById('tm_mistake')?.value || 'None',
+      reason: (document.getElementById('tm_reason')?.value || '').trim(),
       notes: document.getElementById('tm_notes').value.trim()
     });
     const shot = ui.pendingShot;
@@ -1859,6 +2079,98 @@
       } else {
         toast('Started clean — demo data removed!', 'win');
       }
+    },
+    openSheetReview,
+    inlineEdit: (tid, field, val) => {
+      const t = state.trades.find(x => x.id === tid); if (!t) return;
+      t[field] = val; saveState();
+      if (field === 'decision' && ['Impulsive', 'FOMO', 'Revenge'].includes(val) && (!t.mistake || t.mistake === 'None')) {
+        toast(`Tagged "${val}" — review in Mistake Coach anytime`, 'xp');
+      }
+    },
+    applySheetBulk: importId => {
+      const imp = state.imports.find(x => x.id === importId); if (!imp) return;
+      const dec = document.getElementById('sr_dec')?.value || '';
+      const mis = document.getElementById('sr_mis')?.value || '';
+      const grd = document.getElementById('sr_grd')?.value || '';
+      const mood = document.getElementById('sr_mood')?.value || '';
+      const rsn = (document.getElementById('sr_rsn')?.value || '').trim();
+      if (!dec && !mis && !grd && !mood && !rsn) { toast('Pick at least one field to apply', 'loss'); return; }
+      const list = getSheetTrades(imp);
+      list.forEach(t => {
+        if (dec) t.decision = dec;
+        if (mis) t.mistake = mis;
+        if (grd) t.grade = grd;
+        if (mood) t.mood = mood;
+        if (rsn) t.reason = rsn;
+      });
+      saveState(); toast(`Updated all ${list.length} trades in sheet!`, 'win');
+      openSheetReview(importId);
+    },
+    deleteImportSheet: importId => {
+      const imp = state.imports.find(x => x.id === importId); if (!imp) return;
+      const removedTrades = getSheetTrades(imp);
+      const removedIds = new Set(removedTrades.map(t => t.id));
+      const oldIdx = state.imports.findIndex(x => x.id === importId);
+      state.imports = state.imports.filter(x => x.id !== importId);
+      state.trades = state.trades.filter(t => !removedIds.has(t.id));
+      saveState(); nav(ui.view);
+      toast(`Deleted sheet (${removedTrades.length} trades)`, 'xp', () => {
+        state.imports.splice(oldIdx, 0, imp);
+        state.trades = state.trades.concat(removedTrades);
+        saveState(); nav(ui.view); toast('Sheet restored!', 'win');
+      });
+    },
+    pickDecision: (val, btn) => {
+      const inp = document.getElementById('tm_decision'); if (inp) inp.value = val;
+      document.querySelectorAll('#tm_dec_pills .dec-pill').forEach(b => b.classList.remove('on'));
+      if (btn) btn.classList.add('on');
+    },
+    toggleSelectOne: (id, checked) => { if (checked) ui.selectedIds[id] = true; else delete ui.selectedIds[id]; renderJournal(document.getElementById('viewRoot')); },
+    toggleSelectAll: checked => {
+      ui.selectedIds = {};
+      if (checked) {
+        const q = (ui.jQuery || ui.search || '').trim().toLowerCase();
+        state.trades.forEach(t => {
+          if (ui.jFilter === 'win' && t.pnl <= 0) return;
+          if (ui.jFilter === 'loss' && t.pnl >= 0) return;
+          if (ui.jFilter === 'review' && !isUnreviewed(t)) return;
+          if (ui.jFilter === 'impulsive' && !['Impulsive','FOMO','Revenge','Boredom'].includes(t.decision) && (!t.mistake || t.mistake === 'None')) return;
+          if (['CE','PE','SELL'].includes(ui.jFilter) && (ui.jFilter === 'SELL' ? t.side !== 'SELL' : t.optType !== ui.jFilter)) return;
+          if (q && ![t.symbol,t.setup,t.grade,t.mood,t.decision,t.mistake,t.reason,t.notes,t.optType,t.side,t.date,t.source].join(' ').toLowerCase().includes(q)) return;
+          ui.selectedIds[t.id] = true;
+        });
+      }
+      renderJournal(document.getElementById('viewRoot'));
+    },
+    clearSelection: () => { ui.selectedIds = {}; renderJournal(document.getElementById('viewRoot')); },
+    applyJournalBulk: () => {
+      const ids = Object.keys(ui.selectedIds).filter(id => ui.selectedIds[id]);
+      const dec = document.getElementById('jb_dec')?.value || '';
+      const mis = document.getElementById('jb_mis')?.value || '';
+      const grd = document.getElementById('jb_grd')?.value || '';
+      const mood = document.getElementById('jb_mood')?.value || '';
+      const rsn = (document.getElementById('jb_rsn')?.value || '').trim();
+      if (!dec && !mis && !grd && !mood && !rsn) { toast('Pick at least one field', 'loss'); return; }
+      let n = 0;
+      state.trades.forEach(t => {
+        if (!ui.selectedIds[t.id]) return;
+        if (dec) t.decision = dec;
+        if (mis) t.mistake = mis;
+        if (grd) t.grade = grd;
+        if (mood) t.mood = mood;
+        if (rsn) t.reason = rsn;
+        n++;
+      });
+      ui.selectedIds = {}; saveState(); toast(`Bulk updated ${n} trade(s)!`, 'win'); nav('journal');
+    },
+    deleteSelectedTrades: () => {
+      const ids = new Set(Object.keys(ui.selectedIds).filter(id => ui.selectedIds[id]));
+      if (!ids.size) return;
+      const removed = state.trades.filter(t => ids.has(t.id));
+      state.trades = state.trades.filter(t => !ids.has(t.id));
+      ui.selectedIds = {}; saveState(); nav('journal');
+      toast(`Deleted ${removed.length} trade(s)`, 'xp', () => { state.trades = state.trades.concat(removed); saveState(); nav('journal'); toast('Restored!', 'win'); });
     },
     openSyncModal,
     pushNow: async () => { await pushToCloud(false); openSyncModal(); },
