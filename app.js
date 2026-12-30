@@ -81,6 +81,50 @@
     return Object.keys(map).map(k => Object.assign({ name: k }, calcStats(map[k]))).sort((a, b) => b.net - a.net);
   }
 
+  const HOL_AUTO_KEY = 'tk_nse_auto_try_v1';
+  // Official NSE Equity Derivatives (F&O) weekday trading holidays (verified circulars)
+  const NSE_FALLBACK_HOLIDAYS = {
+    '2025-02-26': 'Mahashivratri',
+    '2025-03-14': 'Holi',
+    '2025-03-31': 'Id-Ul-Fitr (Ramadan Eid)',
+    '2025-04-10': 'Shri Mahavir Jayanti',
+    '2025-04-14': 'Dr. Baba Saheb Ambedkar Jayanti',
+    '2025-04-18': 'Good Friday',
+    '2025-05-01': 'Maharashtra Day',
+    '2025-08-15': 'Independence Day',
+    '2025-08-27': 'Ganesh Chaturthi',
+    '2025-10-02': 'Mahatma Gandhi Jayanti / Dussehra',
+    '2025-10-21': 'Diwali Laxmi Pujan (Muhurat)',
+    '2025-10-22': 'Diwali-Balipratipada',
+    '2025-11-05': 'Prakash Gurpurb Sri Guru Nanak Dev',
+    '2025-12-25': 'Christmas',
+    '2026-01-26': 'Republic Day',
+    '2026-03-03': 'Holi',
+    '2026-03-26': 'Shri Ram Navami',
+    '2026-03-31': 'Shri Mahavir Jayanti',
+    '2026-04-03': 'Good Friday',
+    '2026-04-14': 'Dr. Baba Saheb Ambedkar Jayanti',
+    '2026-05-01': 'Maharashtra Day',
+    '2026-05-28': 'Bakri Id',
+    '2026-06-26': 'Muharram',
+    '2026-09-14': 'Ganesh Chaturthi',
+    '2026-10-02': 'Mahatma Gandhi Jayanti',
+    '2026-10-20': 'Dussehra',
+    '2026-11-10': 'Diwali-Balipratipada',
+    '2026-11-24': 'Prakash Gurpurb Sri Guru Nanak Dev',
+    '2026-12-25': 'Christmas',
+    '2027-01-26': 'Republic Day',
+    '2027-03-10': 'Id-Ul-Fitr (Ramadan Eid)',
+    '2027-03-22': 'Holi',
+    '2027-03-26': 'Good Friday',
+    '2027-04-14': 'Dr. Baba Saheb Ambedkar Jayanti',
+    '2027-04-15': 'Shri Ram Navami',
+    '2027-04-19': 'Shri Mahavir Jayanti',
+    '2027-05-17': 'Bakri Id',
+    '2027-06-16': 'Muharram',
+    '2027-10-29': 'Diwali Laxmi Pujan (Muhurat)'
+  };
+
   const ui = {
     view: 'home',
     range: 'ALL',
@@ -98,7 +142,9 @@
     pendingFileMeta: null,
     pendingShot: null,
     charts: {},
-    sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: 15 }
+    holYear: new Date().getFullYear(),
+    holFetching: false,
+    sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
 
   let state = loadState();
@@ -271,6 +317,22 @@
     });
     return !otherSymExpInWeek;
   }
+  function getHolidayMap() {
+    return (typeof state !== 'undefined' && state && state.holidays && typeof state.holidays === 'object') ? state.holidays : {};
+  }
+  function isHoliday(iso) {
+    const map = getHolidayMap();
+    return Object.prototype.hasOwnProperty.call(map, iso) ? (map[iso] || 'Market Holiday') : '';
+  }
+  function isTradingDay(iso) { return isWeekday(iso) && !isHoliday(iso); }
+  function holidaysForYear(year) {
+    const prefix = String(year) + '-';
+    const map = getHolidayMap();
+    return Object.keys(map)
+      .filter(iso => iso.startsWith(prefix) && isWeekday(iso))
+      .sort()
+      .map(iso => ({ date: iso, name: map[iso] || 'Market Holiday' }));
+  }
   function countWeekdays(startDate, endDate) {
     const s = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
     const e = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
@@ -279,19 +341,45 @@
     while (cur <= e) { if (cur.getDay() !== 0 && cur.getDay() !== 6) cnt++; cur.setDate(cur.getDate() + 1); }
     return cnt;
   }
-  function yearTradingDays(year, holidays) {
-    const h = Math.max(0, Number(holidays) || 0);
-    const yStart = new Date(year, 0, 1), yEnd = new Date(year, 11, 31);
+  function countTradingDays(startDate, endDate) {
+    const s = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+    const e = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
+    if (e < s) return 0;
+    const map = getHolidayMap();
+    let cnt = 0; const cur = new Date(s);
+    while (cur <= e) {
+      const dow = cur.getDay();
+      if (dow !== 0 && dow !== 6) {
+        const iso = localDay(cur);
+        if (!Object.prototype.hasOwnProperty.call(map, iso)) cnt++;
+      }
+      cur.setDate(cur.getDate() + 1);
+    }
+    return cnt;
+  }
+  function yearTradingDays(year, fallbackHolidays) {
+    const yr = Number(year);
+    const yStart = new Date(yr, 0, 1), yEnd = new Date(yr, 11, 31);
     const totalRaw = countWeekdays(yStart, yEnd);
+    const exactList = holidaysForYear(yr);
+    const today = new Date(), curYear = today.getFullYear(), todayIso = localDay(today);
+    if (exactList.length > 0) {
+      const total = Math.max(1, totalRaw - exactList.length);
+      let remaining = 0;
+      if (yr > curYear) remaining = total;
+      else if (yr === curYear) remaining = countTradingDays(today, yEnd);
+      const upcomingHolidays = yr > curYear ? exactList.length : (yr === curYear ? exactList.filter(x => x.date >= todayIso).length : 0);
+      return { total, remaining, elapsed: Math.max(0, total - remaining), totalRaw, holidays: exactList.length, upcomingHolidays, exact: true };
+    }
+    const h = Math.max(0, Number(fallbackHolidays) || 0);
     const total = Math.max(1, totalRaw - h);
-    const today = new Date(), curYear = today.getFullYear();
     let remaining = 0;
-    if (year > curYear) remaining = total;
-    else if (year === curYear) {
+    if (yr > curYear) remaining = total;
+    else if (yr === curYear) {
       const remRaw = countWeekdays(today, yEnd);
       remaining = Math.max(0, Math.round(remRaw - h * (totalRaw ? remRaw / totalRaw : 0)));
     }
-    return { total, remaining, elapsed: Math.max(0, total - remaining), totalRaw };
+    return { total, remaining, elapsed: Math.max(0, total - remaining), totalRaw, holidays: h, upcomingHolidays: h, exact: false };
   }
   function normalizeDate(raw) {
     if (raw == null || raw === '') return localDay();
@@ -322,6 +410,13 @@
     st.targets = Array.isArray(st.targets) ? st.targets : [];
     st.rewards = Array.isArray(st.rewards) ? st.rewards : DEFAULT_REWARDS.map(r => Object.assign({}, r));
     st.imports = Array.isArray(st.imports) ? st.imports : [];
+    if (!st.holidays || typeof st.holidays !== 'object') {
+      st.holidays = Object.assign({}, NSE_FALLBACK_HOLIDAYS);
+      st.holidaysMeta = { source: 'builtin-nse', segment: 'FO', fetchedAt: null };
+    }
+    if (!st.holidaysMeta || typeof st.holidaysMeta !== 'object') {
+      st.holidaysMeta = { source: 'manual', segment: 'FO', fetchedAt: null };
+    }
     const _hadTueMig = !!(st.settings && st.settings.niftyTueMigrated);
     st.settings = Object.assign(defaultSettings(), st.settings || {});
     if (!_hadTueMig) {
@@ -412,6 +507,8 @@
       rewards: DEFAULT_REWARDS.map(r => Object.assign({}, r)),
       imports: [{ id: 'imp_demo', name: 'Demo_NIFTY_Options_Sample.xlsx', at: new Date().toISOString(), rows: trades.length, pnl: round2(trades.reduce((s, t) => s + t.pnl, 0)) }],
       settings: defaultSettings(),
+      holidays: Object.assign({}, NSE_FALLBACK_HOLIDAYS),
+      holidaysMeta: { source: 'builtin-nse', segment: 'FO', fetchedAt: null },
       xpBonus: 120, xpPenalty: 0, theme: 'dark', isDemo: true
     };
   }
@@ -477,7 +574,8 @@
     getAll(ifRev) { return this.call('getAll', (ifRev != null && ifRev !== '') ? { ifRev: String(ifRev) } : null, null, 35000); },
     setKeys(entries) { return this.call('setKeys', null, { entries }, 60000); },
     uploadFile(payload) { return this.call('uploadFile', null, payload, 90000); },
-    getFile(fileId) { return this.call('getFile', { fileId }, null, 45000); }
+    getFile(fileId) { return this.call('getFile', { fileId }, null, 45000); },
+    fetchNseHolidays(force) { return this.call('nse_holidays', force ? { force: '1' } : null, null, 30000); }
   };
 
   // FIX #1: Split state into chunked keys to eliminate Google Sheets' 50,000-char cell limit!
@@ -486,6 +584,7 @@
     const meta = {
       rules: st.rules, targets: st.targets, rewards: st.rewards, imports: st.imports,
       dayNotes: st.dayNotes, prePlans: st.prePlans, settings: st.settings,
+      holidays: st.holidays || {}, holidaysMeta: st.holidaysMeta || { source: 'manual', segment: 'FO', fetchedAt: null },
       xpBonus: st.xpBonus || 0, xpPenalty: st.xpPenalty || 0, theme: st.theme || 'dark', isDemo: !!st.isDemo
     };
     entries.tk_meta = JSON.stringify(meta);
@@ -1194,6 +1293,114 @@
     };
   }
 
+  /* ===================== Pre-Market Game Plan Validator ===================== */
+  const PM_DIRS = [
+    { id: 'BULLISH', label: 'Bullish (CE Buy / PE Sell)', short: 'BULLISH', cls: 'win', ico: 'fa-arrow-trend-up' },
+    { id: 'BEARISH', label: 'Bearish (PE Buy / CE Sell)', short: 'BEARISH', cls: 'loss', ico: 'fa-arrow-trend-down' },
+    { id: 'RANGE', label: 'Range-bound (Both OK)', short: 'RANGE', cls: 'sky', ico: 'fa-arrows-left-right' },
+    { id: 'NO_TRADE', label: 'No Trade (Sit Out)', short: 'NO TRADE', cls: 'amber', ico: 'fa-hand' }
+  ];
+  function getPmMeta(dirId) {
+    return PM_DIRS.find(d => d.id === dirId) || null;
+  }
+  function inferPlanDirection(plan) {
+    if (!plan || typeof plan !== 'object') return '';
+    if (plan.direction && getPmMeta(plan.direction)) return plan.direction;
+    const txt = ((plan.bias || '') + ' ' + (plan.focus || '')).toLowerCase();
+    if (!txt.trim()) return '';
+    if (/\b(no\s*trade|sit\s*out|avoid|skip|stay\s*out)\b/.test(txt)) return 'NO_TRADE';
+    if (/\b(range|sideways|neutral|chop|both\s*sides|consolidat)\b/.test(txt)) return 'RANGE';
+    const bull = /\b(bull|bullish|long|upward|upside|ce\s*only|call\s*only|buy\s*ce|ce\b)\b/.test(txt);
+    const bear = /\b(bear|bearish|short|downward|downside|pe\s*only|put\s*only|buy\s*pe|pe\b)\b/.test(txt);
+    if (bull && !bear) return 'BULLISH';
+    if (bear && !bull) return 'BEARISH';
+    return '';
+  }
+  function getTradeDirection(t) {
+    if (!t) return '';
+    const opt = String(t.optType || '').toUpperCase();
+    const side = String(t.side || 'BUY').toUpperCase();
+    if (opt === 'CE') return side === 'SELL' ? 'BEARISH' : 'BULLISH';
+    if (opt === 'PE') return side === 'SELL' ? 'BULLISH' : 'BEARISH';
+    return side === 'SELL' ? 'BEARISH' : 'BULLISH';
+  }
+  function validateTradeAgainstPlan(t, planArg) {
+    if (!t) return { status: 'noplan', planDir: '', tradeDir: '', setupMatch: null, reason: '' };
+    const plan = planArg !== undefined ? planArg : (state.prePlans && state.prePlans[t.date]);
+    if (!plan || (!plan.direction && !plan.bias && !plan.levels && !plan.focus)) {
+      return { status: 'noplan', planDir: '', tradeDir: '', setupMatch: null, reason: '' };
+    }
+    const planDir = inferPlanDirection(plan);
+    const tradeDir = getTradeDirection(t);
+    const focusTxt = String(plan.focus || '').trim().toLowerCase();
+    const setupTxt = String(t.setup || '').trim().toLowerCase();
+    let setupMatch = null;
+    if (focusTxt && setupTxt && setupTxt !== 'discretionary') {
+      const fWords = focusTxt.replace(/\b(only|setup|trade|trades|ce|pe|buy|sell)\b/g, '').trim().split(/\s+/).filter(w => w.length >= 3);
+      if (fWords.length) setupMatch = fWords.some(w => setupTxt.includes(w)) || focusTxt.includes(setupTxt);
+    }
+    if (!planDir) {
+      return { status: 'noted', planDir: '', tradeDir, setupMatch, reason: 'Plan logged (no clear direction)' };
+    }
+    if (planDir === 'NO_TRADE') {
+      return { status: 'against', planDir, tradeDir, setupMatch: false, reason: 'Morning plan was NO TRADE (sit out day)' };
+    }
+    if (planDir === 'RANGE') {
+      return { status: 'aligned', planDir, tradeDir, setupMatch, reason: 'Within RANGE-bound morning plan' };
+    }
+    const legDesc = `${t.optType || 'EQ'} ${t.side || 'BUY'}`;
+    if (planDir !== tradeDir) {
+      return { status: 'against', planDir, tradeDir, setupMatch: false, reason: `Plan was ${planDir}, took ${legDesc} (${tradeDir})` };
+    }
+    return {
+      status: 'aligned', planDir, tradeDir, setupMatch,
+      reason: setupMatch === false ? `Direction matched (${planDir}), but setup differed from "${plan.focus}"` : `Aligned with ${planDir} morning plan`
+    };
+  }
+  function calcPrePlanStats(trades) {
+    const aligned = [], against = [], noted = [];
+    const byDay = {};
+    let setupMatchCnt = 0, setupMismatchCnt = 0;
+    (trades || []).forEach(t => {
+      const plan = state.prePlans && state.prePlans[t.date];
+      if (!plan || (!plan.direction && !plan.bias && !plan.levels && !plan.focus)) return;
+      const v = validateTradeAgainstPlan(t, plan);
+      if (!byDay[t.date]) byDay[t.date] = { date: t.date, plan, dir: inferPlanDirection(plan), aligned: 0, against: 0, pnl: 0, total: 0 };
+      byDay[t.date].total++;
+      byDay[t.date].pnl = round2(byDay[t.date].pnl + t.pnl);
+      if (v.status === 'aligned') { aligned.push(t); byDay[t.date].aligned++; }
+      else if (v.status === 'against') { against.push(t); byDay[t.date].against++; }
+      else noted.push(t);
+      if (v.setupMatch === true) setupMatchCnt++;
+      else if (v.setupMatch === false) setupMismatchCnt++;
+    });
+    const plannedDays = Object.keys(state.prePlans || {}).filter(d => {
+      const p = state.prePlans[d];
+      return p && (p.direction || p.bias || p.levels || p.focus);
+    }).length;
+    const alS = calcStats(aligned), agS = calcStats(against);
+    const violations = against.slice().map(t => ({ trade: t, check: validateTradeAgainstPlan(t) })).sort((a, b) => a.trade.pnl - b.trade.pnl);
+    return {
+      plannedDays, aligned, against, noted,
+      alignedStats: alS, againstStats: agS,
+      setupMatchCnt, setupMismatchCnt,
+      byDay, violations,
+      adherencePct: (aligned.length + against.length) ? Math.round((aligned.length / (aligned.length + against.length)) * 100) : null
+    };
+  }
+  function getDayPlanStatus(iso) {
+    const p = state.prePlans && state.prePlans[iso];
+    if (!p || (!p.direction && !p.bias && !p.levels && !p.focus)) return null;
+    const dayTrades = state.trades.filter(t => t.date === iso);
+    let aligned = 0, against = 0;
+    dayTrades.forEach(t => {
+      const v = validateTradeAgainstPlan(t, p);
+      if (v.status === 'aligned') aligned++;
+      else if (v.status === 'against') against++;
+    });
+    return { plan: p, dir: inferPlanDirection(p), total: dayTrades.length, aligned, against, pnl: round2(dayTrades.reduce((a, b) => a + b.pnl, 0)) };
+  }
+
   function buildInsights(trades) {
     const out = [];
     if (!trades.length) return [{ ico: 'fa-rocket', col: 'accent', title: 'Start logging trades', body: 'Add a trade or import an Excel/CSV sheet to unlock personalized edge insights.' }];
@@ -1232,6 +1439,14 @@
       out.push({ ico: 'fa-dice', col: 'loss', title: 'Lottery-dependency warning', body: `Top 2 trades made ${fmtINR(pd.top2Sum, true)}; without them net is ${fmtINR(pd.exTop2Pnl, true)}.` });
     } else if (pd && pd.bestCutoff && pd.bestCutoff.net > s.net + 500) {
       out.push({ ico: 'fa-stopwatch', col: 'amber', title: `Prop Desk Tip: ${pd.bestCutoff.label}`, body: `Closing earlier turns net P&L from ${fmtINR(s.net, true)} → ${fmtINR(pd.bestCutoff.net, true)}!` });
+    }
+    const pms = calcPrePlanStats(trades);
+    if (pms.against.length > 0) {
+      out.push({
+        ico: 'fa-compass', col: pms.againstStats.net < 0 ? 'loss' : 'amber',
+        title: `Went against morning plan ${pms.against.length}x`,
+        body: `Against plan: ${fmtINR(pms.againstStats.net, true)} (${Math.round(pms.againstStats.wr)}% WR) vs aligned: ${pms.aligned.length ? fmtINR(pms.alignedStats.net, true) + ' (' + Math.round(pms.alignedStats.wr) + '% WR)' : '0 trades'}.`
+      });
     }
     return out;
   }
@@ -1347,7 +1562,7 @@
     const xp = calcXP();
     const curYear = new Date().getFullYear(), curTarget = state.targets.find(t => t.year === curYear) || state.targets[0];
     const yrPnl = curTarget ? round2(state.trades.filter(t => t.date.startsWith(String(curTarget.year))).reduce((a, b) => a + b.pnl, 0)) : 0;
-    const td = curTarget ? yearTradingDays(curTarget.year, curTarget.holidays) : { remaining: 1, total: 245 };
+    const td = curTarget ? yearTradingDays(curTarget.year, curTarget.holidays) : { remaining: 1, total: 245, holidays: 15, upcomingHolidays: 0, exact: false };
     const needPerDay = curTarget && td.remaining > 0 ? Math.max(0, Math.round((curTarget.target - yrPnl) / td.remaining)) : 0;
     const breaker = checkCircuitBreaker();
     const plan = state.prePlans[today] || {};
@@ -1383,11 +1598,52 @@
         </div>
         <div class="hero-pace">
           <div class="hero-pace-row"><span class="txt-dim">${curTarget ? curTarget.year + ' Target Pace' : 'Target Pace'}</span><button type="button" class="sec-link" onclick="TK.nav('targets')">Edit plan</button></div>
-          <div class="hero-pace-row"><span>Required / Mon–Fri day</span><b class="txt-amber tabular">${fmtINR(needPerDay)}</b></div>
+          <div class="hero-pace-row"><span>Required / trading day</span><b class="txt-amber tabular">${fmtINR(needPerDay)}</b></div>
           <div class="yr-prog"><i style="width:${curTarget ? Math.max(0, Math.min(100, Math.round((yrPnl / Math.max(1, curTarget.target)) * 100))) : 0}%"></i></div>
-          <div class="hero-pace-row"><span class="${yrPnl < 0 ? 'txt-loss' : 'txt-dim'}">${fmtShortINR(yrPnl)} of ${curTarget ? fmtShortINR(curTarget.target) : '—'}</span><span class="txt-dim">${td.remaining} weekdays left</span></div>
+          <div class="hero-pace-row"><span class="${yrPnl < 0 ? 'txt-loss' : 'txt-dim'}">${fmtShortINR(yrPnl)} of ${curTarget ? fmtShortINR(curTarget.target) : '—'}</span><span class="txt-dim" title="Excludes weekends &amp; ${td.exact ? td.upcomingHolidays + ' upcoming NSE holidays' : 'est. holidays'}">${td.remaining} trading days left${td.exact && td.upcomingHolidays ? ' · ' + td.upcomingHolidays + ' hol off' : ''}</span></div>
         </div>
       </section>
+
+      ${(function () {
+        const dp = getDayPlanStatus(today);
+        const totalPlans = Object.keys(state.prePlans || {}).filter(d => { const p = state.prePlans[d]; return p && (p.direction || p.bias || p.levels || p.focus); }).length;
+        if (!dp) {
+          return `<div class="pm-card empty-pm">
+            <div style="display:flex;align-items:center;gap:12px;min-width:0">
+              <span class="ico sm amber"><i class="fas fa-compass"></i></span>
+              <div style="min-width:0"><b style="font-size:.86rem">Today’s Pre-Market Game Plan not set</b><div class="txt-dim" style="font-size:.73rem">Lock your bias, S/R levels &amp; A+ setup before trading — TradeKeep validates every trade against it.</div></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
+              ${totalPlans ? `<button type="button" class="btn sm" onclick="TK.openPrePlanHistory()"><i class="fas fa-clock-rotate-left"></i> History (${totalPlans})</button>` : ''}
+              <button type="button" class="btn sm prim" onclick="TK.openPreMarketModal('${today}')"><i class="fas fa-plus"></i> Set Game Plan</button>
+            </div>
+          </div>`;
+        }
+        const meta = getPmMeta(dp.dir);
+        const complianceTag = dp.against > 0
+          ? `<span class="tag loss"><i class="fas fa-triangle-exclamation"></i> ${dp.against} vs plan</span>`
+          : (dp.aligned > 0 ? `<span class="tag win"><i class="fas fa-circle-check"></i> ${dp.aligned}/${dp.total} aligned</span>` : `<span class="tag">0 trades yet</span>`);
+        return `<div class="pm-card ${dp.against > 0 ? 'is-bad' : (meta ? 'dir-' + meta.id.toLowerCase() : '')}">
+          <div class="pm-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="ico sm ${meta ? meta.cls : 'accent'}"><i class="fas ${meta ? meta.ico : 'fa-compass'}"></i></span>
+              <b style="font-size:.88rem">Today’s Game Plan</b>
+              ${meta ? `<span class="tag ${meta.cls}">${esc(meta.short)}</span>` : ''}
+              ${complianceTag}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn sm" onclick="TK.openPrePlanHistory()"><i class="fas fa-clock-rotate-left"></i> History (${totalPlans})</button>
+              <button type="button" class="btn sm" onclick="TK.openPreMarketModal('${today}')"><i class="fas fa-pen"></i> Edit</button>
+            </div>
+          </div>
+          <div class="pm-grid">
+            <div><span>Market Bias</span><b>${esc(dp.plan.bias || '—')}</b></div>
+            <div><span>Key Levels (S / R)</span><b>${esc(dp.plan.levels || '—')}</b></div>
+            <div><span>A+ Focus Setup</span><b>${esc(dp.plan.focus || '—')}</b></div>
+            <div><span>Plan Limits</span><b>${dp.plan.maxTrades ? dp.plan.maxTrades + ' trades' : state.settings.maxTradesPerDay + ' trades'} · ${fmtShortINR(dp.plan.maxLoss || state.settings.dailyMaxLoss)}</b></div>
+          </div>
+        </div>`;
+      })()}
 
       <div class="kpi-grid">
         <div class="kpi"><span class="ico ${s.net >= 0 ? 'win' : 'loss'}"><i class="fas fa-wallet"></i></span><div><div class="kpi-val tabular ${s.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(s.net)}</div><div class="kpi-lbl">Net P&amp;L (${ui.range})</div></div></div>
@@ -1469,26 +1725,26 @@
     for (let p = 0; p < first.getDay(); p++) cells.push(`<div class="cal-cell empty"></div>`);
     for (let day = 1; day <= last.getDate(); day++) {
       const iso = `${yy}-${String(mm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      const wd = new Date(yy, mm - 1, day).getDay(), wknd = wd === 0 || wd === 6, info = byDay[iso];
+      const wd = new Date(yy, mm - 1, day).getDay(), wknd = wd === 0 || wd === 6, holName = !wknd ? isHoliday(iso) : '', info = byDay[iso];
       let cls = '';
       if (info) {
         if (info.pnl > 0) cls = info.pnl > 6000 ? 'g3' : info.pnl > 2500 ? 'g2' : 'g1';
         else if (info.pnl < 0) cls = info.pnl < -5000 ? 'r3' : info.pnl < -2000 ? 'r2' : 'r1';
       }
-      cells.push(`<button type="button" class="cal-cell ${wknd ? 'wknd' : ''} ${iso === today ? 'today' : ''} ${cls}" onclick="TK.openDayDrawer('${iso}')">
-        <div class="cal-d-top"><span>${day}</span><span style="display:inline-flex;align-items:center;gap:3px">${isExpiryDay(iso) && !wknd ? '<span style="font-size:.54rem;color:var(--amber);font-weight:800">EXP</span>' : ''}${info && isDayAllRules(iso) ? '<i class="fas fa-star cal-star"></i>' : ''}</span></div>
-        ${info ? `<div class="cal-pnl ${info.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(info.pnl)}</div><div class="cal-tr">${info.trades.length} trade${info.trades.length > 1 ? 's' : ''}</div>` : (wknd ? '<div class="cal-tr">Off</div>' : '')}
+      cells.push(`<button type="button" class="cal-cell ${wknd ? 'wknd' : ''} ${holName && !info ? 'hol' : ''} ${iso === today ? 'today' : ''} ${cls}" ${holName ? `title="NSE Holiday: ${esc(holName)}"` : ''} onclick="TK.openDayDrawer('${iso}')">
+        <div class="cal-d-top"><span>${day}</span><span style="display:inline-flex;align-items:center;gap:3px">${(function(){var dp=getDayPlanStatus(iso);return dp?`<i class="fas fa-compass cal-pm ${dp.against?'bad':dp.aligned?'ok':'neu'}" title="Game Plan: ${esc(dp.dir||dp.plan.bias||'Set')}${dp.against?' · '+dp.against+' vs plan':dp.aligned?' · Aligned':''}"></i>`:'';})()}${holName ? '<span class="hol-badge">HOL</span>' : ''}${isExpiryDay(iso) && !wknd && !holName ? '<span style="font-size:.54rem;color:var(--amber);font-weight:800">EXP</span>' : ''}${info && isDayAllRules(iso) ? '<i class="fas fa-star cal-star"></i>' : ''}</span></div>
+        ${info ? `<div class="cal-pnl ${info.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(info.pnl)}</div><div class="cal-tr">${info.trades.length} trade${info.trades.length > 1 ? 's' : ''}</div>` : (holName ? `<div class="hol-name">${esc(holName)}</div>` : (wknd ? '<div class="cal-tr">Off</div>' : ''))}
       </button>`);
     }
     root.innerHTML = `
       <div class="ph">
-        <div><h1>Daily P&amp;L Calendar</h1><p>Click any date for trades, pre-market plan, rules checklist &amp; reflections. <b>EXP</b> marks expiry days, ★ marks all rules followed.</p></div>
+        <div><h1>Daily P&amp;L Calendar</h1><p>Click any date for trades, pre-market plan, rules checklist &amp; reflections. <b>EXP</b> marks expiry days, <b>HOL</b> marks NSE holidays, ★ marks all rules followed.</p></div>
         <div class="ph-actions"><span class="tag ${ms.net >= 0 ? 'win' : 'loss'}">Month: ${fmtINR(ms.net, true)}</span><span class="tag">${ms.greenDays}/${ms.days} Green</span></div>
       </div>
       <div class="card">
         <div class="cal-head">
           <div class="cal-nav"><button type="button" class="icon-btn" onclick="TK.shiftMonth(-1)"><i class="fas fa-chevron-left"></i></button><h2>${first.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</h2><button type="button" class="icon-btn" onclick="TK.shiftMonth(1)"><i class="fas fa-chevron-right"></i></button></div>
-          <div class="chips"><button type="button" class="chip" onclick="TK.shiftMonth(0)">Today</button><button type="button" class="chip active" onclick="TK.openTradeModal()">+ Log Trade</button></div>
+          <div class="chips"><button type="button" class="chip" onclick="TK.openHolidaysModal()"><i class="fas fa-calendar-xmark"></i> NSE Holidays</button><button type="button" class="chip" onclick="TK.shiftMonth(0)">Today</button><button type="button" class="chip active" onclick="TK.openTradeModal()">+ Log Trade</button></div>
         </div>
         <div class="cal-grid">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => `<div class="cal-dow">${d}</div>`).join('')}${cells.join('')}</div>
       </div>`;
@@ -1499,16 +1755,38 @@
     const total = round2(trades.reduce((a, b) => a + b.pnl, 0));
     const note = state.dayNotes[iso] || { mood: 'Calm', note: '' };
     const plan = state.prePlans[iso] || {};
-    const log = state.ruleLogs[iso] || {};
+    const log = state.ruleLogs[iso] || {}, holName = isHoliday(iso);
     document.getElementById('dayDrawerInner').innerHTML = `
-      <div class="modal-head"><div><h2>${fmtDate(iso)}</h2><div class="txt-dim" style="font-size:.77rem">${isWeekday(iso) ? (isExpiryDay(iso) ? 'Expiry Day ⚡' : 'Market Day') : 'Weekend'} · ${trades.length} trade${trades.length === 1 ? '' : 's'}</div></div><button type="button" class="icon-btn" onclick="closeDayDrawer()"><i class="fas fa-xmark"></i></button></div>
+      <div class="modal-head"><div><h2>${fmtDate(iso)}</h2><div class="txt-dim" style="font-size:.77rem">${!isWeekday(iso) ? 'Weekend' : holName ? ('Market Holiday · ' + esc(holName)) : (isExpiryDay(iso) ? 'Expiry Day ⚡' : 'Market Day')} · ${trades.length} trade${trades.length === 1 ? '' : 's'}</div></div><button type="button" class="icon-btn" onclick="closeDayDrawer()"><i class="fas fa-xmark"></i></button></div>
+      ${isWeekday(iso) ? `<div style="display:flex;justify-content:flex-end;margin-top:-6px;margin-bottom:6px"><button type="button" class="btn sm ${holName ? 'loss-btn' : ''}" onclick="TK.toggleHoliday('${iso}')"><i class="fas ${holName ? 'fa-calendar-check' : 'fa-calendar-xmark'}"></i> ${holName ? 'Remove Holiday' : 'Mark as Holiday'}</button></div>` : ''}
       <div class="card" style="background:${total > 0 ? 'var(--t-win)' : total < 0 ? 'var(--t-loss)' : 'var(--chip)'};display:flex;justify-content:space-between;align-items:center">
         <div><span class="txt-dim" style="font-size:.7rem;font-weight:700;text-transform:uppercase">Day Net P&amp;L</span><div class="hero-pnl tabular ${total >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.75rem">${fmtINR(total, true)}</div></div>
         <button type="button" class="btn prim sm" onclick="TK.openTradeModal(null,'${iso}')"><i class="fas fa-plus"></i> Add</button>
       </div>
-      ${plan.bias || plan.levels ? `<div class="ins-item"><span class="ico sm accent"><i class="fas fa-compass"></i></span><div><b>Pre-Market Plan: ${esc(plan.bias || '—')}</b><span>${esc(plan.levels || '')}${plan.focus ? ' · Focus: ' + esc(plan.focus) : ''}</span></div></div>` : ''}
+      ${(function () {
+        const dp = getDayPlanStatus(iso);
+        const meta = dp ? getPmMeta(dp.dir) : null;
+        if (!dp) {
+          return `<div class="ins-item" style="justify-content:space-between;align-items:center"><div style="display:flex;gap:10px;align-items:center"><span class="ico sm amber"><i class="fas fa-compass"></i></span><div><b>No Pre-Market Plan</b><span>Add your morning view to validate these trades.</span></div></div><button type="button" class="btn sm" onclick="TK.openPreMarketModal('${iso}')">+ Plan</button></div>`;
+        }
+        return `<div class="pm-card ${dp.against > 0 ? 'is-bad' : ''}" style="margin:0;padding:11px 12px">
+          <div class="pm-head" style="margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><i class="fas fa-compass txt-amber"></i><b style="font-size:.82rem">Game Plan</b>${meta ? `<span class="tag ${meta.cls}">${esc(meta.short)}</span>` : ''}${dp.against > 0 ? `<span class="tag loss">${dp.against} vs plan</span>` : dp.aligned > 0 ? `<span class="tag win">${dp.aligned}/${dp.total} aligned</span>` : ''}</div>
+            <button type="button" class="btn sm" style="padding:4px 9px;font-size:.7rem" onclick="TK.openPreMarketModal('${iso}')"><i class="fas fa-pen"></i> Edit</button>
+          </div>
+          <div style="font-size:.74rem;display:grid;gap:3px">
+            ${dp.plan.bias ? `<div><span class="txt-dim">Bias:</span> <b>${esc(dp.plan.bias)}</b></div>` : ''}
+            ${dp.plan.levels ? `<div><span class="txt-dim">Levels:</span> <b>${esc(dp.plan.levels)}</b></div>` : ''}
+            ${dp.plan.focus ? `<div><span class="txt-dim">Setup:</span> <b>${esc(dp.plan.focus)}</b></div>` : ''}
+          </div>
+        </div>`;
+      })()}
       <div><h3 style="font-size:.82rem;margin-bottom:8px">Trades</h3>
-        ${trades.length ? trades.map(t => `<div class="row-item" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="ico sm ${t.optType === 'PE' ? 'pink' : 'sky'}">${esc(t.optType)}</span><div class="ri-m"><b>${esc(t.symbol)}</b><small>${esc(t.side || 'BUY')} · ${esc(t.time || '—')}${t.exitTime ? '→' + esc(t.exitTime) : ''} · ${esc(t.grade || '')}</small></div><b class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</b></div>`).join('') : '<p class="txt-dim" style="font-size:.79rem">No trades logged.</p>'}
+        ${trades.length ? trades.map(t => {
+          const pv = validateTradeAgainstPlan(t, plan);
+          const pTag = pv.status === 'against' ? ` <span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}">Vs Plan ✗</span>` : pv.status === 'aligned' ? ` <span class="tag win" style="font-size:.58rem" title="${esc(pv.reason)}">Plan ✓</span>` : '';
+          return `<div class="row-item" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="ico sm ${t.optType === 'PE' ? 'pink' : 'sky'}">${esc(t.optType)}</span><div class="ri-m"><b>${esc(t.symbol)}${pTag}</b><small>${esc(t.side || 'BUY')} · ${esc(t.time || '—')}${t.exitTime ? '→' + esc(t.exitTime) : ''} · ${esc(t.grade || '')}</small></div><b class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</b></div>`;
+        }).join('') : '<p class="txt-dim" style="font-size:.79rem">No trades logged.</p>'}
       </div>
       <div><h3 style="font-size:.82rem;margin-bottom:4px">Daily Rule Checklist</h3><div class="txt-dim" style="font-size:.69rem;margin-bottom:8px">Tap to cycle: Unmarked → Followed ✓ → Broken ✗</div>
         ${state.rules.map(r => `<div class="rule-card ${log[r.id] === true ? 'checked' : log[r.id] === false ? 'broken' : ''}" style="padding:9px 11px;margin-bottom:6px;cursor:pointer" onclick="TK.cycleRule('${iso}','${r.id}')"><span class="rule-chk"><i class="fas ${log[r.id] === false ? 'fa-xmark' : 'fa-check'}"></i></span><div style="flex:1;min-width:0"><b style="font-size:.8rem">${esc(r.title)}</b><small class="txt-dim" style="display:block;font-size:.67rem">${esc(r.cat)} · +${r.xp} / -${r.penalty} XP</small></div></div>`).join('')}
@@ -1931,7 +2209,7 @@
     const projYr = expPerTrade * sim.tradesPerDay * tdYr;
 
     root.innerHTML = `
-      <div class="ph"><div><h1>5-Year Roadmap &amp; Daily Targets</h1><p>Calculates <b>profit needed per Mon–Fri weekday</b> (Sat &amp; Sun + holidays excluded). Negative YTD automatically adjusts catch-up pace.</p></div><button type="button" class="btn prim" onclick="TK.openTargetModal()"><i class="fas fa-plus"></i> Add Custom Year</button></div>
+      <div class="ph"><div><h1>5-Year Roadmap &amp; Daily Targets</h1><p>Calculates <b>profit needed per trading day</b> (Sat, Sun &amp; exact NSE holidays excluded). Negative YTD automatically adjusts catch-up pace.</p></div><div class="ph-actions"><button type="button" class="btn" onclick="TK.openHolidaysModal()"><i class="fas fa-calendar-xmark txt-amber"></i> NSE Holidays (${holidaysForYear(curYear).length})</button><button type="button" class="btn" onclick="TK.fetchNseHolidays(false)" ${ui.holFetching ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.holFetching ? 'fa-spin' : ''}"></i> ${ui.holFetching ? 'Fetching…' : 'Sync NSE'}</button><button type="button" class="btn prim" onclick="TK.openTargetModal()"><i class="fas fa-plus"></i> Add Custom Year</button></div></div>
       <div class="card" style="margin-bottom:18px;background:var(--t-accent);border-color:rgba(var(--accent-rgb),.35)">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
           <div><span class="txt-dim" style="font-size:.7rem;text-transform:uppercase;font-weight:700">Combined ${sorted.length}-Year Target</span><div class="hero-pnl tabular" style="font-size:2rem">${fmtShortINR(totalGoal)}</div></div>
@@ -1953,12 +2231,12 @@
           </div>
           <div><div style="display:flex;justify-content:space-between;font-size:.77rem;margin-bottom:4px"><b>${fmtShortINR(t.target)}</b><span class="${done < 0 ? 'txt-loss' : 'txt-dim'}">${pct}% (${fmtShortINR(done)})</span></div><div class="yr-prog"><i style="width:${pct}%"></i></div></div>
           <div class="yr-meta">
-            <div><span>Need / Weekday</span><b class="txt-amber tabular">${fmtINR(dailyRem)}</b></div>
+            <div><span>Need / Trading Day</span><b class="txt-amber tabular">${fmtINR(dailyRem)}</b></div>
             <div><span>Need / Week (5d)</span><b class="tabular">${fmtShortINR(dailyRem * 5)}</b></div>
             <div><span>Need / Month</span><b class="tabular">${fmtShortINR(Math.round(leftAmt / remMonths))}</b></div>
-            <div><span>Mon–Fri Left</span><b class="tabular">${td.remaining} / ${td.total}d</b></div>
+            <div><span>Trading Days Left</span><b class="tabular">${td.remaining} / ${td.total}d</b></div>
           </div>
-          <div class="txt-dim" style="font-size:.69rem">Sat &amp; Sun excluded · ${t.holidays || 0} holidays deducted</div>
+          <div class="txt-dim" style="font-size:.69rem;display:flex;justify-content:space-between;align-items:center;gap:6px"><span>${td.exact ? `Exact NSE list · ${td.holidays} hol (${td.upcomingHolidays} left)` : `Est. ${td.holidays} holidays (no NSE list for ${t.year})`}</span><button type="button" class="sec-link" style="font-size:.67rem" onclick="TK.openHolidaysModal(${t.year})">${td.exact ? 'View' : 'Add'}</button></div>
         </div>`;
       }).join('')}</div>
       <div class="card">
@@ -2026,10 +2304,12 @@
     else if (ui.jFilter === 'loss') list = list.filter(t => t.pnl < 0);
     else if (ui.jFilter === 'review') list = list.filter(isUnreviewed);
     else if (ui.jFilter === 'impulsive') list = list.filter(t => ['Impulsive', 'FOMO', 'Revenge', 'Boredom'].includes(t.decision) || (t.mistake && t.mistake !== 'None'));
+    else if (ui.jFilter === 'vsplan') list = list.filter(t => validateTradeAgainstPlan(t).status === 'against');
     else if (['CE', 'PE', 'SELL'].includes(ui.jFilter)) list = list.filter(t => ui.jFilter === 'SELL' ? t.side === 'SELL' : t.optType === ui.jFilter);
     if (q) list = list.filter(t => [t.symbol, t.setup, t.grade, t.mood, t.decision, t.mistake, t.reason, t.notes, t.optType, t.side, t.date, t.source].join(' ').toLowerCase().includes(q));
     const selIds = Object.keys(ui.selectedIds).filter(id => ui.selectedIds[id]);
     const unrevN = state.trades.filter(isUnreviewed).length;
+    const vsPlanN = state.trades.filter(t => validateTradeAgainstPlan(t).status === 'against').length;
     root.innerHTML = `
       <div class="ph"><div><h1>Tradebook Journal</h1><p>${list.length} of ${state.trades.length} trades shown · Check boxes to bulk-edit decisions/mistakes, or click any row.</p></div>
         <div class="ph-actions">
@@ -2057,7 +2337,7 @@
         </div>
       </div>` : ''}
       <div class="card" style="margin-bottom:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px">
-        <div class="chips">${[['all', 'All'], ['review', `Needs Review (${unrevN})`], ['impulsive', 'Impulsive / Mistakes'], ['win', 'Winners'], ['loss', 'Losers'], ['CE', 'CE'], ['PE', 'PE'], ['SELL', 'Short']].map(f => `<button type="button" class="chip ${ui.jFilter === f[0] ? 'active' : ''}" onclick="TK.setJFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
+        <div class="chips">${[['all', 'All'], ['review', `Needs Review (${unrevN})`], ['impulsive', 'Impulsive / Mistakes'], ['vsplan', `Vs Plan (${vsPlanN})`], ['win', 'Winners'], ['loss', 'Losers'], ['CE', 'CE'], ['PE', 'PE'], ['SELL', 'Short']].map(f => `<button type="button" class="chip ${ui.jFilter === f[0] ? 'active' : ''}" onclick="TK.setJFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
         <input id="jSearchInp" type="search" value="${esc(ui.jQuery)}" placeholder="Filter symbol, mistake, reason…" oninput="TK.setJQuery(this.value)" style="margin-left:auto;min-width:200px;padding:7px 12px;border-radius:999px;border:1px solid var(--line-s);background:var(--surface-2);font-size:.8rem;outline:none">
       </div>
       <div class="card" style="padding:10px 14px">${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:28px"><input type="checkbox" class="row-chk" ${list.length && list.every(t => ui.selectedIds[t.id]) ? 'checked' : ''} onchange="TK.toggleSelectAll(this.checked)"></th><th>Date</th><th>Symbol</th><th>Decision / Mistake</th><th>Grade</th><th>Reason / Note</th><th style="text-align:right">Net P&amp;L</th></tr></thead><tbody>${list.map(t => {
@@ -2066,7 +2346,7 @@
           <td><input type="checkbox" class="row-chk" ${ui.selectedIds[t.id] ? 'checked' : ''} onchange="TK.toggleSelectOne('${t.id}',this.checked)"></td>
           <td class="tabular" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${fmtDate(t.date)}<div class="txt-dim" style="font-size:.66rem">${esc(t.time || '—')}</div></td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><b>${esc(t.symbol)}</b><div><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}" style="font-size:.6rem;padding:1px 6px">${esc(t.side || 'BUY')} ${esc(t.optType)}</span>${(function(){var e=t.expiryDate||parseExpiryFromSymbol(t.symbol,t.date);return e?` <span class="tag amber" style="font-size:.58rem;padding:1px 5px">Exp ${e.slice(5)}</span>`:'';})()} ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</div></td>
-          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${t.decision ? `<span class="tag ${badDec ? 'loss' : 'win'}">${esc(t.decision)}</span>` : '<span class="tag amber">Tag?</span>'}${t.mistake && t.mistake !== 'None' ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.6rem">${esc(t.mistake)}</span></div>` : ''}</td>
+          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${t.decision ? `<span class="tag ${badDec ? 'loss' : 'win'}">${esc(t.decision)}</span>` : '<span class="tag amber">Tag?</span>'}${t.mistake && t.mistake !== 'None' ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.6rem">${esc(t.mistake)}</span></div>` : ''}${Array.isArray(t.rulesBroken) && t.rulesBroken.length ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.59rem" title="${esc(t.rulesBroken.map(rid => (state.rules.find(r => r.id === rid) || {}).title || rid).join(', '))}"><i class="fas fa-ban"></i> ${t.rulesBroken.length} rule${t.rulesBroken.length > 1 ? 's' : ''} broke</span></div>` : ''}${(function(){var pv=validateTradeAgainstPlan(t);return pv.status==='against'?`<div style="margin-top:3px"><span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}"><i class="fas fa-compass"></i> Vs Plan</span></div>`:pv.status==='aligned'?`<div style="margin-top:3px"><span class="tag win" style="font-size:.58rem" title="${esc(pv.reason)}"><i class="fas fa-compass"></i> Plan ✓</span></div>`:'';})()}</td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="tag ${t.grade === 'A+' ? 'win' : t.grade === 'Impulse' ? 'loss' : ''}">${esc(t.grade || '—')}</span></td>
           <td style="cursor:pointer;max-width:210px;font-size:.73rem;color:var(--dim)" onclick="TK.openTradeModal('${t.id}')">${esc((t.reason || t.notes || '—').slice(0, 70))}</td>
           <td style="text-align:right;font-weight:800;cursor:pointer" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}" onclick="TK.openTradeModal('${t.id}')">${fmtINR(t.pnl, true)}</td>
@@ -2138,7 +2418,7 @@
     const curYear = new Date().getFullYear();
     const curTarget = state.targets.find(t => t.year === curYear) || state.targets[0];
     const yrPnl = curTarget ? round2(state.trades.filter(t => t.date.startsWith(String(curTarget.year))).reduce((a, b) => a + b.pnl, 0)) : 0;
-    const td = curTarget ? yearTradingDays(curTarget.year, curTarget.holidays) : { remaining: 1, total: 245 };
+    const td = curTarget ? yearTradingDays(curTarget.year, curTarget.holidays) : { remaining: 1, total: 245, holidays: 15, upcomingHolidays: 0, exact: false };
     const reqDaily = curTarget && td.remaining > 0 ? Math.max(0, Math.round((curTarget.target - yrPnl) / td.remaining)) : 0;
     const actualAvgDaily = s.days ? Math.round(s.net / s.days) : 0;
 
@@ -2182,7 +2462,7 @@
         </div>
         <div class="hero-pace">
           <div class="hero-pace-row"><span>Your Actual Avg / Day</span><b class="${actualAvgDaily >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(actualAvgDaily, true)}</b></div>
-          <div class="hero-pace-row"><span>Required / Mon–Fri Day</span><b class="txt-amber tabular">${fmtINR(reqDaily)}</b></div>
+          <div class="hero-pace-row"><span>Required / Trading Day</span><b class="txt-amber tabular">${fmtINR(reqDaily)}</b></div>
           <div class="hero-pace-row"><span class="txt-dim">Daily Target Gap</span><b class="${actualAvgDaily >= reqDaily ? 'txt-win' : 'txt-loss'} tabular">${actualAvgDaily >= reqDaily ? 'ON PACE ✓' : fmtINR(reqDaily - actualAvgDaily) + ' short'}</b></div>
         </div>
       </section>
@@ -2197,6 +2477,24 @@
         const ft = detectFirstTradeAndDecay(trades);
         return `
           <div class="sec-h"><h2>Auto-Detected Behavioral Patterns <span class="sub">Zero manual tagging required</span></h2></div>
+
+          <div class="card" style="margin-bottom:16px">
+            ${(function () {
+              const pms = calcPrePlanStats(trades);
+              const totalP = pms.aligned.length + pms.against.length;
+              return `
+                <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-compass txt-amber"></i> Pre-Market Plan vs Actual Execution</h2><div style="display:flex;gap:6px;flex-wrap:wrap">${pms.adherencePct != null ? `<span class="tag ${pms.adherencePct >= 75 ? 'win' : 'loss'}">${pms.adherencePct}% Adherence</span>` : ''}<button type="button" class="btn sm" onclick="TK.openPrePlanHistory()">Plan History (${pms.plannedDays})</button></div></div>
+                ${totalP ? `
+                  <div class="wf-grid" style="margin-bottom:12px">
+                    <div class="wf-box"><span>Followed Plan (${pms.aligned.length})</span><b class="${pms.alignedStats.net >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(pms.alignedStats.net, true)}</b><small class="txt-dim">${Math.round(pms.alignedStats.wr)}% WR</small></div>
+                    <div class="wf-box"><span>Against Plan (${pms.against.length})</span><b class="${pms.againstStats.net >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(pms.againstStats.net, true)}</b><small class="txt-dim">${Math.round(pms.againstStats.wr)}% WR</small></div>
+                    <div class="wf-box"><span>Setup Match</span><b class="tabular">${(pms.setupMatchCnt + pms.setupMismatchCnt) ? Math.round((pms.setupMatchCnt / (pms.setupMatchCnt + pms.setupMismatchCnt)) * 100) + '%' : '—'}</b><small class="txt-dim">${pms.setupMatchCnt} matched · ${pms.setupMismatchCnt} off</small></div>
+                  </div>
+                  ${pms.violations.length ? `<div class="txt-dim" style="font-size:.74rem;margin-bottom:8px"><b>Trades that fought your morning view</b> (worst first):</div>${pms.violations.slice(0, 6).map(v => `<div class="ins-item" style="margin-bottom:7px;border-color:rgba(var(--loss-rgb),.32);cursor:pointer" onclick="TK.openTradeModal('${v.trade.id}')"><span class="ico sm loss"><i class="fas fa-compass"></i></span><div style="flex:1;min-width:0"><b>${esc(v.trade.symbol)} · ${fmtDate(v.trade.date)}</b><span>${esc(v.check.reason)}</span></div><b class="tabular ${v.trade.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(v.trade.pnl, true)}</b></div>`).join('')}` : `<div class="ins-item" style="border-color:rgba(var(--win-rgb),.35)"><span class="ico sm win"><i class="fas fa-circle-check"></i></span><div><b>100% faithful to your morning plans!</b><span>Every trade taken on planned days respected your pre-market direction.</span></div></div>`}
+                ` : `<div class="empty" style="padding:20px"><i class="fas fa-compass"></i><h3>No planned-day trades to validate yet</h3><p>Save a Pre-Market Game Plan (on Home or any date in Calendar) and TradeKeep will automatically compare your trades against your morning bias.</p><button type="button" class="btn sm prim" style="margin-top:8px" onclick="TK.openPreMarketModal()">+ Set Today’s Game Plan</button></div>`}
+              `;
+            })()}
+          </div>
 
           <div class="grid-2" style="margin-bottom:16px">
             <div class="card">
@@ -2300,6 +2598,7 @@
     ui.pendingShot = null;
     openModal(`
       <div class="modal-head"><h2><i class="fas fa-bolt txt-win"></i> ${t ? 'Edit Trade' : 'Log Trade'}</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+      ${(function(){var pd=t?t.date:(presetDate||localDay()),pp=state.prePlans&&state.prePlans[pd];if(!pp||(!pp.direction&&!pp.bias&&!pp.levels&&!pp.focus))return '';var pv=t?validateTradeAgainstPlan(t,pp):null,m=getPmMeta(inferPlanDirection(pp));return `<div class="pm-strip ${pv&&pv.status==='against'?'bad':''}"><i class="fas fa-compass"></i><span><b>Morning Plan (${fmtDate(pd)}):</b> ${m?esc(m.short)+' · ':''}${esc(pp.bias||pp.levels||pp.focus||'')}${pv&&pv.status==='against'?` — <b>${esc(pv.reason)}</b>`:pv&&pv.status==='aligned'?` — <b>Aligned ✓</b>`:''}</span></div>`;})()}
       <div class="frow-3">
         <div class="fg"><label>Date</label><input id="tm_date" type="date" value="${t ? t.date : (presetDate || localDay())}"></div>
         <div class="fg"><label>Entry Time</label><input id="tm_time" type="time" value="${t ? (t.time || '09:30') : '09:30'}"></div>
@@ -2320,11 +2619,11 @@
         <div class="fg"><label>Charges / STT (₹)</label><input id="tm_chg" type="number" step="0.01" value="${t ? (t.charges || 0) : 75}"></div>
       </div>
       <div class="frow-3">
-        <div class="fg"><label>Setup</label><input id="tm_setup" value="${esc(t ? t.setup || '' : '')}" placeholder="ORB, VWAP…"></div>
-        <div class="fg"><label>Setup Grade</label><select id="tm_grade">${['A+', 'B', 'C', 'Impulse'].map(g => `<option ${t && t.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
-        <div class="fg"><label>Mood</label><select id="tm_mood">${['Calm', 'Confident', 'Anxious', 'FOMO', 'Revenge', 'Tired'].map(m => `<option ${t && t.mood === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+        <div class="fg"><label>Setup <span class="hint">Strategy name</span></label><input id="tm_setup" value="${esc(t ? t.setup || '' : '')}" placeholder="ORB, VWAP…"></div>
+        <div class="fg"><label>Setup Grade <span class="hint">How clean the chart was</span></label><select id="tm_grade">${['A+', 'B', 'C', 'Impulse'].map(g => `<option ${t && t.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
+        <div class="fg"><label>Mood <span class="hint">Your emotion at entry</span></label><select id="tm_mood">${['Calm', 'Confident', 'Anxious', 'FOMO', 'Revenge', 'Tired'].map(m => `<option ${t && t.mood === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
       </div>
-      <div class="fg"><label>Trade Decision (1-tap)</label>
+      <div class="fg"><label>Trade Decision <span class="hint">How you pulled the trigger (planned vs impulsive)</span></label>
         <input id="tm_decision" type="hidden" value="${esc(t ? (t.decision || '') : '')}">
         <div class="dec-pills" id="tm_dec_pills">
           ${DECISIONS.map(d => {
@@ -2334,8 +2633,16 @@
         </div>
       </div>
       <div class="frow">
-        <div class="fg"><label>Mistake Tag</label><select id="tm_mistake">${MISTAKES.map(m => `<option ${t && t.mistake === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
-        <div class="fg"><label>Entry Reason / Logic</label><input id="tm_reason" value="${esc(t ? t.reason || '' : '')}" placeholder="e.g. VWAP rejection + volume spike"></div>
+        <div class="fg"><label>Mistake Tag <span class="hint">Execution error (used in Mistake Coach)</span></label><select id="tm_mistake">${MISTAKES.map(m => `<option ${t && t.mistake === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+        <div class="fg"><label>Entry Reason / Logic <span class="hint">Why did you take this trade?</span></label><input id="tm_reason" value="${esc(t ? t.reason || '' : '')}" placeholder="e.g. VWAP rejection + volume spike"></div>
+      </div>
+      <div class="fg"><label><i class="fas fa-shield-halved txt-loss"></i> Rules Broken on This Trade <span class="hint">Auto-updates your daily rule checklist, streak &amp; XP penalty</span></label>
+        <div class="rule-break-grid">
+          ${state.rules.length ? state.rules.map(r => {
+            const chk = t && Array.isArray(t.rulesBroken) && t.rulesBroken.includes(r.id);
+            return `<label class="rb-opt ${chk ? 'on' : ''}"><input type="checkbox" class="tm_rb" value="${esc(r.id)}" ${chk ? 'checked' : ''} onchange="this.parentNode.classList.toggle('on',this.checked)"><span>${esc(r.title)}</span><small>-${r.penalty} XP</small></label>`;
+          }).join('') : '<span class="txt-dim" style="font-size:.74rem">No rules created yet — add some in Rules &amp; Streaks.</span>'}
+        </div>
       </div>
       <div class="fg"><label>Post-Trade Lesson / Notes</label><textarea id="tm_notes" placeholder="What happened after entry? What would you do better next time?">${esc(t ? t.notes || '' : '')}</textarea></div>
       <div class="fg"><label>Chart Screenshot (Drive-synced when connected)</label><input id="tm_shot" type="file" accept="image/*" onchange="TK.pickShot(this.files[0])">${t && t.shotData ? `<img class="shot-thumb" src="${t.shotData}" onclick="TK.viewShot('${t.id}')" alt="Chart">` : (t && t.shotDriveId ? `<button type="button" class="btn sm" style="margin-top:6px" onclick="TK.viewShot('${t.id}')"><i class="fab fa-google-drive"></i> View Chart from Drive</button>` : '')}<div id="tm_shot_prev"></div></div>
@@ -2389,7 +2696,19 @@
       decision: document.getElementById('tm_decision')?.value || '',
       mistake: document.getElementById('tm_mistake')?.value || 'None',
       reason: (document.getElementById('tm_reason')?.value || '').trim(),
+      rulesBroken: Array.from(document.querySelectorAll('.tm_rb:checked')).map(c => c.value),
       notes: document.getElementById('tm_notes').value.trim()
+    });
+    // Auto-sync broken rules directly into that day's ruleLogs (updates streaks & XP penalty!)
+    const prevBroken = (existing && Array.isArray(existing.rulesBroken)) ? existing.rulesBroken : [];
+    const targetDate = data.date;
+    if (!state.ruleLogs[targetDate]) state.ruleLogs[targetDate] = {};
+    data.rulesBroken.forEach(rid => { state.ruleLogs[targetDate][rid] = false; });
+    prevBroken.forEach(rid => {
+      if (!data.rulesBroken.includes(rid)) {
+        const stillBroken = state.trades.some(x => x.id !== data.id && x.date === targetDate && Array.isArray(x.rulesBroken) && x.rulesBroken.includes(rid));
+        if (!stillBroken && state.ruleLogs[targetDate][rid] === false) delete state.ruleLogs[targetDate][rid];
+      }
     });
     const shot = ui.pendingShot;
     if (shot) {
@@ -2409,13 +2728,50 @@
     saveState(); closeModal(); closeDayDrawer(); nav(ui.view);
   }
 
-  function openPreMarketModal() {
-    const today = localDay(), p = state.prePlans[today] || {};
-    openModal(`<div class="modal-head"><h2><i class="fas fa-compass txt-amber"></i> Today’s Pre-Market Game Plan</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
-      <div class="fg"><label>Market Bias</label><input id="pm_bias" value="${esc(p.bias || '')}" placeholder="e.g. Bullish above 24850 / Range-bound"></div>
-      <div class="fg"><label>Key Support / Resistance Levels</label><input id="pm_lvl" value="${esc(p.levels || '')}" placeholder="S: 24650 · R: 24920"></div>
-      <div class="fg"><label>A+ Focus Setup</label><input id="pm_focus" value="${esc(p.focus || '')}" placeholder="VWAP Pullback PE only"></div>
-      <div class="modal-foot"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn prim" onclick="TK.savePrePlan()">Save Plan</button></div>`);
+  function openPreMarketModal(isoArg) {
+    const iso = (isoArg && /^\d{4}-\d{2}-\d{2}$/.test(isoArg)) ? isoArg : localDay();
+    const p = (state.prePlans && state.prePlans[iso]) || {};
+    const curDir = p.direction || inferPlanDirection(p) || '';
+    const hasPlan = !!(p.direction || p.bias || p.levels || p.focus);
+    openModal(`<div class="modal-head"><div><h2><i class="fas fa-compass txt-amber"></i> Pre-Market Game Plan</h2><div class="txt-dim" style="font-size:.75rem">${fmtDate(iso)}${iso === localDay() ? ' (Today)' : ''} · Used to validate trades taken on this day</div></div><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+      <div class="fg"><label>Morning Direction Bias <span class="hint">Used to flag trades that go against your view</span></label>
+        <input id="pm_dir" type="hidden" value="${esc(curDir)}">
+        <div class="pm-dir-grid" id="pm_dir_grid">
+          ${PM_DIRS.map(d => `<button type="button" class="pm-dir-btn ${curDir === d.id ? 'on ' + d.cls : ''}" data-dir="${d.id}" onclick="TK.pickPmDir('${d.id}',this)"><i class="fas ${d.ico}"></i><span>${esc(d.short)}</span><small>${d.id === 'BULLISH' ? 'CE Buy / PE Sell' : d.id === 'BEARISH' ? 'PE Buy / CE Sell' : d.id === 'RANGE' ? 'Both sides OK' : 'Sit out day'}</small></button>`).join('')}
+        </div>
+      </div>
+      <div class="fg"><label>Bias Condition / Thesis</label><input id="pm_bias" value="${esc(p.bias || '')}" placeholder="e.g. Bearish below 24850 · wait for rejection"></div>
+      <div class="frow">
+        <div class="fg"><label>Key Support / Resistance Levels</label><input id="pm_lvl" value="${esc(p.levels || '')}" placeholder="S: 24650 · R: 24920"></div>
+        <div class="fg"><label>A+ Focus Setup</label><input id="pm_focus" value="${esc(p.focus || '')}" placeholder="e.g. VWAP Pullback"></div>
+      </div>
+      <div class="frow">
+        <div class="fg"><label>Max Trades Allowed (optional)</label><input id="pm_mt" type="number" min="0" value="${p.maxTrades != null ? p.maxTrades : ''}" placeholder="Default: ${state.settings.maxTradesPerDay}"></div>
+        <div class="fg"><label>Max Loss Limit ₹ (optional)</label><input id="pm_ml" type="number" min="0" value="${p.maxLoss != null ? p.maxLoss : ''}" placeholder="Default: ${state.settings.dailyMaxLoss}"></div>
+      </div>
+      <div class="modal-foot" style="justify-content:${hasPlan ? 'space-between' : 'flex-end'}">
+        ${hasPlan ? `<button type="button" class="btn loss-btn" onclick="TK.deletePrePlan('${iso}')"><i class="fas fa-trash"></i> Delete Plan</button>` : ''}
+        <div style="display:flex;gap:8px"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn prim" onclick="TK.savePrePlan('${iso}')"><i class="fas fa-check"></i> Save Plan</button></div>
+      </div>`);
+  }
+  function openPrePlanHistory() {
+    const dates = Object.keys(state.prePlans || {}).filter(d => {
+      const p = state.prePlans[d]; return p && (p.direction || p.bias || p.levels || p.focus);
+    }).sort((a, b) => b.localeCompare(a));
+    openModal(`<div class="modal-head"><h2><i class="fas fa-clock-rotate-left txt-amber"></i> Pre-Market Game Plan History</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+      <div class="hol-list" style="max-height:58vh">
+        ${dates.length ? dates.map(d => {
+          const dp = getDayPlanStatus(d), m = dp ? getPmMeta(dp.dir) : null;
+          return `<div class="hol-row" style="cursor:pointer;align-items:flex-start" onclick="TK.openPreMarketModal('${d}')">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b class="tabular">${fmtDate(d)}</b>${m ? `<span class="tag ${m.cls}">${esc(m.short)}</span>` : ''}${dp.against > 0 ? `<span class="tag loss">${dp.against} vs plan</span>` : dp.aligned > 0 ? `<span class="tag win">${dp.aligned}/${dp.total} aligned</span>` : '<span class="tag">No trades</span>'}</div>
+              <div class="txt-dim" style="font-size:.73rem;margin-top:3px">${esc(dp.plan.bias || '—')}${dp.plan.levels ? ' · ' + esc(dp.plan.levels) : ''}${dp.plan.focus ? ' · Setup: ' + esc(dp.plan.focus) : ''}</div>
+            </div>
+            <div style="text-align:right;flex-shrink:0"><b class="tabular ${dp.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${dp.total ? fmtINR(dp.pnl, true) : '—'}</b><div class="txt-dim" style="font-size:.66rem">${dp.total} trade${dp.total === 1 ? '' : 's'}</div></div>
+          </div>`;
+        }).join('') : `<div class="empty" style="padding:20px"><i class="fas fa-compass"></i><h3>No saved plans yet</h3><p>Add your first morning plan to track plan-vs-execution discipline.</p></div>`}
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" onclick="TK.openPreMarketModal()">+ Add Today’s Plan</button><button type="button" class="btn prim" onclick="TK.closeModal()">Done</button></div>`);
   }
   function openSettingsModal() {
     const s = state.settings;
@@ -2427,8 +2783,89 @@
         <div class="fg"><label>Default Lot Size</label><input id="st_lot" type="number" value="${s.defaultLotSize}"></div>
       </div>
       <div class="fg"><label>Fallback Expiry Weekday (NIFTY default: Tue — auto-reads from symbol names first!)</label><div class="chips">${days.map(d => `<label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" class="st_exp" value="${d[0]}" ${(s.expiryDays || [2]).includes(d[0]) ? 'checked' : ''}><span>${d[1]}</span></label>`).join('')}</div></div>
+      <div class="fg" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:.82rem"><i class="fas fa-calendar-xmark txt-amber"></i> NSE Trading Holidays</b><div class="txt-dim" style="font-size:.71rem">${holidaysForYear(new Date().getFullYear()).length} weekday holidays loaded for ${new Date().getFullYear()} (${esc(state.holidaysMeta?.source || 'manual')})</div></div><button type="button" class="btn sm" onclick="TK.openHolidaysModal()">Manage / Sync NSE</button></div></div>
       <div class="modal-foot"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn prim" onclick="TK.saveSettings()">Save Settings</button></div>`);
   }
+  function openHolidaysModal(yearArg) {
+    const yr = Number(yearArg) || ui.holYear || new Date().getFullYear();
+    ui.holYear = yr;
+    const list = holidaysForYear(yr);
+    const td = yearTradingDays(yr, 15);
+    const meta = state.holidaysMeta || {};
+    const srcLbl = meta.source === 'nse-live' ? `NSE Live (${meta.segment || 'FO'})` : meta.source === 'builtin-nse' ? 'Built-in NSE F&O (2025–2027)' : 'Custom / Manual';
+    const fetchedTxt = meta.fetchedAt ? `Updated ${new Date(meta.fetchedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : 'Not fetched live yet';
+    const curY = new Date().getFullYear();
+    const yrTabs = Array.from(new Set([curY - 1, curY, curY + 1, yr, ...Object.keys(state.holidays || {}).map(d => Number(d.slice(0, 4))).filter(Boolean)])).sort((a, b) => a - b);
+    openModal(`<div class="modal-head"><h2><i class="fas fa-calendar-xmark txt-amber"></i> NSE Trading Holidays</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+      <div class="card" style="padding:12px;margin-bottom:12px;background:var(--chip)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b style="font-size:.82rem">${esc(srcLbl)}</b><div class="txt-dim" style="font-size:.7rem">${esc(fetchedTxt)} · <b>${td.total}</b> trading days in ${yr} (${td.exact ? `${td.holidays} holidays excl.` : `no exact list yet`})</div></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn sm prim" onclick="TK.fetchNseHolidays(false,true)" ${ui.holFetching ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.holFetching ? 'fa-spin' : ''}"></i> ${ui.holFetching ? 'Fetching…' : 'Fetch Live from NSE'}</button>
+            <button type="button" class="btn sm" onclick="TK.loadBuiltinHolidays()"><i class="fas fa-download"></i> Built-in 2025–27</button>
+          </div>
+        </div>
+        ${!isCloudConfigured() ? `<div class="txt-dim" style="font-size:.69rem;margin-top:8px"><i class="fas fa-circle-info txt-amber"></i> Live fetch from nseindia.com runs through your Apps Script URL (bypasses browser CORS). Using built-in official NSE F&O list (2025–2027) for now.</div>` : ''}
+      </div>
+      <div class="chips" style="margin-bottom:10px">${yrTabs.map(y => `<button type="button" class="chip ${y === yr ? 'active' : ''}" onclick="TK.openHolidaysModal(${y})">${y} (${holidaysForYear(y).length})</button>`).join('')}</div>
+      <div class="frow" style="margin-bottom:10px;align-items:end">
+        <div class="fg" style="margin:0"><label>Add Custom Holiday Date</label><input id="hol_date" type="date" value="${yr}-01-26"></div>
+        <div class="fg" style="margin:0"><label>Occasion / Name</label><div style="display:flex;gap:6px"><input id="hol_name" placeholder="e.g. Special Closure" style="flex:1"><button type="button" class="btn sm prim" onclick="TK.addHoliday()"><i class="fas fa-plus"></i> Add</button></div></div>
+      </div>
+      <div class="hol-list">
+        ${list.length ? list.map(h => {
+          const dow = new Date(h.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short' });
+          const past = h.date < localDay();
+          return `<div class="hol-row ${past ? 'past' : ''}"><div><b class="tabular">${fmtDate(h.date)}</b> <span class="tag" style="margin-left:4px">${dow}</span><div class="txt-dim" style="font-size:.73rem">${esc(h.name)}</div></div><button type="button" class="icon-btn" style="width:28px;height:28px;font-size:.7rem" title="Remove holiday" onclick="TK.removeHoliday('${h.date}')"><i class="fas fa-trash"></i></button></div>`;
+        }).join('') : `<div class="empty" style="padding:18px"><i class="fas fa-calendar-check"></i><h3>No holidays listed for ${yr}</h3><p>Click <b>Fetch Live from NSE</b> or add dates manually.</p></div>`}
+      </div>
+      <div class="modal-foot"><button type="button" class="btn prim" onclick="TK.closeModal()">Done</button></div>`);
+  }
+
+  async function fetchNseHolidays(silent, reopenModal) {
+    if (!isCloudConfigured()) {
+      if (!silent) toast('Connect Apps Script URL in Cloud Sync to fetch live from NSE (using built-in 2025–2027 list)', 'xp');
+      return false;
+    }
+    if (ui.holFetching) return false;
+    ui.holFetching = true;
+    if (reopenModal) openHolidaysModal(ui.holYear);
+    else if (ui.view === 'targets') renderTargets(document.getElementById('viewRoot'));
+    try { localStorage.setItem(HOL_AUTO_KEY, String(Date.now())); } catch (e) {}
+    try {
+      const res = await TK_API.fetchNseHolidays(!silent);
+      if (!res || !res.success || !Array.isArray(res.holidays)) {
+        const msg = (res && res.error) || 'Deploy updated app-script.gs (v3) for live NSE holiday fetching.';
+        if (!silent) toast(msg, 'loss');
+        return false;
+      }
+      const next = Object.assign({}, state.holidays || {});
+      let added = 0, totalWk = 0;
+      res.holidays.forEach(h => {
+        if (!h || !h.date || !isWeekday(h.date)) return;
+        totalWk++;
+        if (!Object.prototype.hasOwnProperty.call(next, h.date)) added++;
+        next[h.date] = h.name || 'Market Holiday';
+      });
+      state.holidays = next;
+      state.holidaysMeta = { source: 'nse-live', segment: res.segment || 'FO', fetchedAt: res.fetchedAt || new Date().toISOString() };
+      const curY = new Date().getFullYear();
+      const curYrHol = holidaysForYear(curY).length;
+      if (curYrHol > 0) ui.sim.holidays = curYrHol;
+      saveState();
+      if (!silent) toast(`Synced ${totalWk} NSE ${res.segment || 'FO'} weekday holidays (${added} new)!`, 'win');
+      if (ui.view === 'home' || ui.view === 'calendar' || ui.view === 'targets' || ui.view === 'coach') nav(ui.view);
+      return true;
+    } catch (err) {
+      if (!silent) toast('Live NSE fetch failed — check Apps Script v3 deployment. Using current list.', 'loss');
+      return false;
+    } finally {
+      ui.holFetching = false;
+      if (reopenModal) openHolidaysModal(ui.holYear);
+      else if (ui.view === 'targets') renderTargets(document.getElementById('viewRoot'));
+    }
+  }
+
   function openSyncModal(errMsg) {
     const url = getScriptUrl(), cleanUrl = url ? url.split('?')[0].trim() : '';
     const user = localStorage.getItem(USER_KEY) || '', rev = localStorage.getItem(REV_KEY) || '0';
@@ -2447,7 +2884,7 @@
     const t = id ? state.targets.find(x => x.id === id) : null, defYear = new Date().getFullYear();
     openModal(`<div class="modal-head"><h2><i class="fas fa-bullseye txt-win"></i> ${t ? 'Edit Year Target' : 'Add Custom Year Target'}</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
       <div class="frow"><div class="fg"><label>Year</label><input id="tg_year" type="number" value="${t ? t.year : defYear + state.targets.length}"></div><div class="fg"><label>Profit Target (₹)</label><input id="tg_amt" type="number" value="${t ? t.target : 500000}"></div></div>
-      <div class="frow"><div class="fg"><label>Starting Capital (₹)</label><input id="tg_cap" type="number" value="${t ? t.capital || 200000 : 200000}"></div><div class="fg"><label>Market Holidays (excl. Sat/Sun)</label><input id="tg_hol" type="number" value="${t ? t.holidays : 15}"></div></div>
+      <div class="frow"><div class="fg"><label>Starting Capital (₹)</label><input id="tg_cap" type="number" value="${t ? t.capital || 200000 : 200000}"></div><div class="fg"><label>Fallback Holidays (used if year not in NSE list)</label><input id="tg_hol" type="number" value="${t ? t.holidays : 15}"></div></div>
       <div class="fg"><label>Goal Label</label><input id="tg_lbl" value="${esc(t ? t.label : '')}"></div>
       <div class="modal-foot"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn prim" onclick="TK.saveTarget('${t ? t.id : ''}')">Save Target</button></div>`);
   }
@@ -2544,12 +2981,87 @@
     },
     openDayDrawer, closeDayDrawer, openCalcModal, recalc,
     openPreMarketModal,
-    savePrePlan: () => {
-      const iso = localDay();
-      state.prePlans[iso] = { bias: document.getElementById('pm_bias').value.trim(), levels: document.getElementById('pm_lvl').value.trim(), focus: document.getElementById('pm_focus').value.trim() };
-      saveState(); closeModal(); toast('Pre-market game plan saved!', 'win'); nav('home');
+    openPrePlanHistory,
+    pickPmDir: (dirId, btn) => {
+      const inp = document.getElementById('pm_dir');
+      if (inp) inp.value = inp.value === dirId ? '' : dirId;
+      document.querySelectorAll('#pm_dir_grid .pm-dir-btn').forEach(b => {
+        const active = b === btn && inp && inp.value === dirId;
+        const m = getPmMeta(b.dataset.dir);
+        b.className = 'pm-dir-btn' + (active && m ? ' on ' + m.cls : '');
+      });
+    },
+    savePrePlan: isoArg => {
+      const iso = (isoArg && /^\d{4}-\d{2}-\d{2}$/.test(isoArg)) ? isoArg : localDay();
+      const bias = (document.getElementById('pm_bias')?.value || '').trim();
+      const levels = (document.getElementById('pm_lvl')?.value || '').trim();
+      const focus = (document.getElementById('pm_focus')?.value || '').trim();
+      const rawDir = (document.getElementById('pm_dir')?.value || '').trim();
+      const direction = rawDir || inferPlanDirection({ bias, focus });
+      const mtRaw = (document.getElementById('pm_mt')?.value || '').trim();
+      const mlRaw = (document.getElementById('pm_ml')?.value || '').trim();
+      if (!direction && !bias && !levels && !focus) { toast('Pick a direction or enter bias/levels', 'loss'); return; }
+      const obj = { direction, bias, levels, focus, updatedAt: new Date().toISOString() };
+      if (mtRaw !== '') obj.maxTrades = Math.max(0, Number(mtRaw) || 0);
+      if (mlRaw !== '') obj.maxLoss = Math.max(0, Number(mlRaw) || 0);
+      state.prePlans[iso] = obj;
+      saveState(); closeModal();
+      toast(`Game plan saved for ${fmtDate(iso)}!`, 'win');
+      if (document.getElementById('dayDrawer').classList.contains('show')) openDayDrawer(iso);
+      nav(ui.view);
+    },
+    deletePrePlan: iso => {
+      if (!state.prePlans || !state.prePlans[iso]) return;
+      const prev = state.prePlans[iso];
+      delete state.prePlans[iso];
+      saveState(); closeModal();
+      if (document.getElementById('dayDrawer').classList.contains('show')) openDayDrawer(iso);
+      nav(ui.view);
+      toast(`Game plan removed for ${fmtDate(iso)}`, 'xp', () => { state.prePlans[iso] = prev; saveState(); nav(ui.view); });
     },
     openSettingsModal,
+    openHolidaysModal,
+    fetchNseHolidays,
+    loadBuiltinHolidays: () => {
+      state.holidays = Object.assign({}, NSE_FALLBACK_HOLIDAYS, state.holidays || {});
+      state.holidaysMeta = Object.assign({}, state.holidaysMeta || {}, { source: state.holidaysMeta?.source === 'nse-live' ? 'nse-live' : 'builtin-nse', segment: 'FO' });
+      const cy = holidaysForYear(new Date().getFullYear()).length;
+      if (cy > 0) ui.sim.holidays = cy;
+      saveState(); toast('Official NSE F&O holidays (2025–2027) loaded!', 'win');
+      openHolidaysModal(ui.holYear);
+      if (ui.view === 'home' || ui.view === 'calendar' || ui.view === 'targets' || ui.view === 'coach') nav(ui.view);
+    },
+    addHoliday: () => {
+      const dt = (document.getElementById('hol_date')?.value || '').trim();
+      const nm = (document.getElementById('hol_name')?.value || '').trim() || 'Market Holiday';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) { toast('Pick a valid date', 'loss'); return; }
+      if (!isWeekday(dt)) { toast('Weekends are already excluded!', 'xp'); return; }
+      if (!state.holidays) state.holidays = {};
+      state.holidays[dt] = nm;
+      saveState(); toast(`Added holiday: ${fmtDate(dt)}`, 'win');
+      openHolidaysModal(Number(dt.slice(0, 4)));
+      if (ui.view === 'home' || ui.view === 'calendar' || ui.view === 'targets' || ui.view === 'coach') nav(ui.view);
+    },
+    removeHoliday: iso => {
+      if (!state.holidays || !Object.prototype.hasOwnProperty.call(state.holidays, iso)) return;
+      const old = state.holidays[iso];
+      delete state.holidays[iso];
+      saveState(); openHolidaysModal(ui.holYear);
+      if (ui.view === 'home' || ui.view === 'calendar' || ui.view === 'targets' || ui.view === 'coach') nav(ui.view);
+      toast(`Removed ${fmtDate(iso)}`, 'xp', () => { state.holidays[iso] = old; saveState(); if (ui.view === 'home' || ui.view === 'calendar' || ui.view === 'targets' || ui.view === 'coach') nav(ui.view); });
+    },
+    toggleHoliday: iso => {
+      if (!state.holidays) state.holidays = {};
+      if (Object.prototype.hasOwnProperty.call(state.holidays, iso)) {
+        delete state.holidays[iso];
+        toast(`${fmtDate(iso)} restored as trading day`, 'xp');
+      } else {
+        state.holidays[iso] = 'Custom Holiday';
+        toast(`${fmtDate(iso)} marked as market holiday`, 'win');
+      }
+      saveState(); openDayDrawer(iso);
+      if (ui.view === 'home' || ui.view === 'calendar' || ui.view === 'targets' || ui.view === 'coach') nav(ui.view);
+    },
     saveSettings: () => {
       const exp = Array.from(document.querySelectorAll('.st_exp:checked')).map(c => Number(c.value));
       state.settings = {
@@ -2799,6 +3311,13 @@
 
   if (state.theme === 'light') document.body.classList.add('light');
   nav('home'); refreshSyncBadge();
+  // Silent weekly NSE holiday refresh via Apps Script (never blocks boot)
+  if (isCloudConfigured() && navigator.onLine !== false) {
+    const _lastHolTry = Number(localStorage.getItem(HOL_AUTO_KEY) || '0');
+    if (Date.now() - _lastHolTry > 7 * 24 * 3600 * 1000) {
+      setTimeout(() => fetchNseHolidays(true, false), 3500);
+    }
+  }
   if (isCloudConfigured() && TK_API.token) {
     maybeRefreshToken();
     if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) {

@@ -1,10 +1,10 @@
-const TK_CACHE = 'tradekeep-v16';
+const TK_CACHE = 'tradekeep-v19';
 const TK_SHELL = [
   './',
   './index.html',
-  './styles.css?v=16',
-  './app.js?v=16',
-  './manifest.webmanifest?v=16',
+  './styles.css?v=19',
+  './app.js?v=19',
+  './manifest.webmanifest?v=19',
   './assets/tradekeep-logo.svg'
 ];
 
