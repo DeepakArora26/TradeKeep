@@ -254,15 +254,22 @@
     return null;
   }
   function isExpiryDay(iso) {
-    // 1. Auto-detect exact expiry from trades recorded on this date (handles holiday-shifted expiries!)
-    const dayTrades = (state && Array.isArray(state.trades)) ? state.trades.filter(t => t.date === iso) : [];
-    if (dayTrades.some(t => parseExpiryFromSymbol(t.symbol, t.date) === iso)) return true;
-    // Also detect if any symbol explicitly names this date as its expiry (even if traded a day before!)
-    if (state && Array.isArray(state.trades) && state.trades.some(t => t.expiryDate === iso)) return true;
-    // 2. Fallback to configured NIFTY expiry weekday (default: Tuesday = 2)
+    const all = (state && Array.isArray(state.trades)) ? state.trades : [];
+    // 1. Exact match: any trade (even imported earlier or bought days before!) whose symbol expires on `iso`
+    if (all.some(t => (t.expiryDate || parseExpiryFromSymbol(t.symbol, t.date)) === iso)) return true;
+    // 2. If this ISO is a fallback weekday (e.g. Tue), skip marking it EXP if a trade in the SAME week
+    //    already has an exact symbol expiry on another day (handles holiday-shifted Monday expiries!).
     const d = new Date(iso + 'T00:00:00');
     const expDays = (state.settings && Array.isArray(state.settings.expiryDays)) ? state.settings.expiryDays : [2];
-    return expDays.includes(d.getDay());
+    if (!expDays.includes(d.getDay())) return false;
+    const wkStart = new Date(d); wkStart.setDate(d.getDate() - d.getDay());
+    const wkEnd = new Date(wkStart); wkEnd.setDate(wkStart.getDate() + 6);
+    const sIso = localDay(wkStart), eIso = localDay(wkEnd);
+    const otherSymExpInWeek = all.some(t => {
+      const ex = t.expiryDate || parseExpiryFromSymbol(t.symbol, t.date);
+      return ex && ex >= sIso && ex <= eIso && ex !== iso;
+    });
+    return !otherSymExpInWeek;
   }
   function countWeekdays(startDate, endDate) {
     const s = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
@@ -1468,7 +1475,7 @@
         else if (info.pnl < 0) cls = info.pnl < -5000 ? 'r3' : info.pnl < -2000 ? 'r2' : 'r1';
       }
       cells.push(`<button type="button" class="cal-cell ${wknd ? 'wknd' : ''} ${iso === today ? 'today' : ''} ${cls}" onclick="TK.openDayDrawer('${iso}')">
-        <div class="cal-d-top"><span>${day}</span>${info && isDayAllRules(iso) ? '<i class="fas fa-star cal-star"></i>' : (isExpiryDay(iso) && !wknd ? '<span style="font-size:.55rem;color:var(--amber)">EXP</span>' : '')}</div>
+        <div class="cal-d-top"><span>${day}</span><span style="display:inline-flex;align-items:center;gap:3px">${isExpiryDay(iso) && !wknd ? '<span style="font-size:.54rem;color:var(--amber);font-weight:800">EXP</span>' : ''}${info && isDayAllRules(iso) ? '<i class="fas fa-star cal-star"></i>' : ''}</span></div>
         ${info ? `<div class="cal-pnl ${info.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(info.pnl)}</div><div class="cal-tr">${info.trades.length} trade${info.trades.length > 1 ? 's' : ''}</div>` : (wknd ? '<div class="cal-tr">Off</div>' : '')}
       </button>`);
     }
