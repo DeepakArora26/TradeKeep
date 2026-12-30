@@ -1,4 +1,4 @@
-const TK_CACHE = 'tradekeep-v4';
+const TK_CACHE = 'tradekeep-v6';
 const TK_SHELL = [
   './',
   './index.html',

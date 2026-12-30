@@ -1,7 +1,7 @@
 {
-  "name": "TradeKeep — Trading Journal & Edge Analyzer",
+  "name": "TradeKeep — Trading Journal, Edge Analyzer & Discipline OS",
   "short_name": "TradeKeep",
-  "description": "Track daily P&L, import Excel/CSV tradebooks, analyze CE vs PE & best trading hours, enforce rules, hit 5-year targets, and level up your trading discipline.",
+  "description": "Track daily P&L, import broker Excel/CSV sheets with FIFO pairing, analyze CE/PE x time matrix, expiry days, charges drag, enforce rules, hit 5-year Mon–Fri targets, and sync to Google Sheets & Drive.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0b0d0c",
