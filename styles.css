@@ -514,3 +514,23 @@ table.tbl tbody tr:hover{background:var(--chip)}
   .bulk-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .lever-grid{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Forensic Pattern Analyzer: Averaging, CE<->PE Whipsaw Loops & Loss Decay */
+.loop-chain{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px}
+.loop-leg{
+  font-size:.69rem;font-weight:700;padding:3px 8px;border-radius:8px;border:1px solid var(--line);
+  background:var(--surface-2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;
+}
+.loop-leg.red{border-color:rgba(var(--loss-rgb),.4);background:rgba(var(--loss-rgb),.12);color:var(--loss)}
+.loop-leg.grn{border-color:rgba(var(--win-rgb),.4);background:rgba(var(--win-rgb),.12);color:var(--win)}
+.loop-arr{font-size:.62rem;color:var(--muted)}
+.wf-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+.wf-box{padding:8px 10px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line);font-size:.72rem}
+.wf-box span{display:block;font-size:.61rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:700}
+.wf-box b{font-family:'Plus Jakarta Sans',sans-serif;font-size:.9rem;margin-top:2px;display:block}
+.decay-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:.77rem}
+.decay-lbl{width:118px;flex-shrink:0;color:var(--dim);font-weight:600}
+.decay-track{flex:1;height:10px;border-radius:999px;background:var(--chip);overflow:hidden}
+.decay-track i{display:block;height:100%;border-radius:999px;transition:width .5s ease}
+.decay-val{width:76px;text-align:right;font-weight:800;font-variant-numeric:tabular-nums;flex-shrink:0}
+@media(max-width:860px){.wf-grid{grid-template-columns:minmax(0,1fr)}}

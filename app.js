@@ -797,6 +797,229 @@
     ];
   }
 
+
+  /* ===================== FORENSIC AUTO-ANALYZER (Averaging, Whipsaw Loops, Tilt, Giveback) ===================== */
+  function detectAveraging(trades) {
+    const seqs = [];
+    // Group same-day, same-symbol, same-side entries sorted chronologically
+    const groups = {};
+    trades.forEach(t => {
+      const side = t.side || 'BUY';
+      const k = `${t.date}|${String(t.symbol || '').trim().toUpperCase()}|${side}`;
+      (groups[k] = groups[k] || []).push(t);
+    });
+    const usedIds = new Set();
+
+    // First include explicit multi-leg averaging captured during FIFO import
+    trades.forEach(t => {
+      if (t.avgEntries && t.avgEntries.length >= 2) {
+        usedIds.add(t.id);
+        const dir = t.side === 'SELL' ? -1 : 1;
+        const ents = t.avgEntries;
+        const drops = [];
+        for (let i = 1; i < ents.length; i++) drops.push(round2((ents[i - 1].price - ents[i].price) * dir));
+        const avgDrop = drops.length ? round2(drops.reduce((a, b) => a + b, 0) / drops.length) : 0;
+        const first = ents[0];
+        const noAvgGross = round2((t.exit - first.price) * first.qty * dir);
+        const noAvgNet = round2(noAvgGross - (t.charges || 0) * (first.qty / Math.max(1, t.qty)));
+        const slPts = Math.max(10, Math.round(Math.abs(avgDrop) || 15));
+        const hardSlNet = round2(-slPts * first.qty - (t.charges || 0) * (first.qty / Math.max(1, t.qty)));
+        const lateAvgNet = round2(t.pnl + Math.abs(avgDrop) * Math.max(0, t.qty - first.qty) * 0.5);
+        seqs.push({
+          date: t.date, symbol: t.symbol, side: t.side || 'BUY', optType: t.optType,
+          avgCount: ents.length - 1, entries: ents, drops, avgDropPts: avgDrop,
+          exitPrice: t.exit, totalQty: t.qty, actualPnl: t.pnl,
+          noAvgPnl: noAvgNet, hardSlPnl: hardSlNet, lateAvgPnl: lateAvgNet,
+          savedNoAvg: round2(noAvgNet - t.pnl), savedHardSl: round2(hardSlNet - t.pnl),
+          source: 'FIFO exact'
+        });
+      }
+    });
+
+    // Heuristic detector for pre-paired Excel sheets / manual trades on same day + symbol + side
+    Object.keys(groups).forEach(k => {
+      const list = groups[k].filter(t => !usedIds.has(t.id)).sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      if (list.length < 2) return;
+      const side = list[0].side || 'BUY';
+      const dir = side === 'SELL' ? -1 : 1;
+      let run = [list[0]];
+      const flushRun = () => {
+        if (run.length < 2) return;
+        const drops = [];
+        for (let i = 1; i < run.length; i++) {
+          drops.push(round2((run[i - 1].entry - run[i].entry) * dir));
+        }
+        const avgDrop = drops.length ? round2(drops.reduce((a, b) => a + b, 0) / drops.length) : 0;
+        const totalQty = run.reduce((s, x) => s + (Number(x.qty) || 0), 0);
+        const actualPnl = round2(run.reduce((s, x) => s + (Number(x.pnl) || 0), 0));
+        const first = run[0];
+        const avgExit = totalQty ? run.reduce((s, x) => s + (Number(x.exit) || 0) * (Number(x.qty) || 0), 0) / totalQty : first.exit;
+        const noAvgNet = (first.entry > 0 && avgExit > 0)
+          ? round2((avgExit - first.entry) * first.qty * dir - (first.charges || 0))
+          : round2(first.pnl);
+        const slPts = Math.max(10, Math.round(Math.abs(avgDrop) || 15));
+        const hardSlNet = round2(-slPts * first.qty - (first.charges || 0));
+        const addQty = Math.max(0, totalQty - first.qty);
+        const lateAvgNet = round2(actualPnl + Math.max(0, Math.abs(avgDrop) * addQty * 0.45));
+        seqs.push({
+          date: first.date, symbol: first.symbol, side, optType: first.optType,
+          avgCount: run.length - 1,
+          entries: run.map(x => ({ price: x.entry, qty: x.qty, time: x.time, pnl: x.pnl })),
+          drops, avgDropPts: avgDrop, exitPrice: round2(avgExit), totalQty, actualPnl,
+          noAvgPnl: noAvgNet, hardSlPnl: hardSlNet, lateAvgPnl: lateAvgNet,
+          savedNoAvg: round2(noAvgNet - actualPnl), savedHardSl: round2(hardSlNet - actualPnl),
+          source: 'Detected'
+        });
+      };
+      for (let i = 1; i < list.length; i++) {
+        const prev = run[run.length - 1], cur = list[i];
+        const pm = parseTimeMins(prev.time), cm = parseTimeMins(cur.time);
+        const closeInTime = (pm == null || cm == null) ? true : (cm - pm <= 120);
+        const worsePrice = (prev.entry > 0 && cur.entry > 0) ? ((dir === 1 && cur.entry < prev.entry) || (dir === -1 && cur.entry > prev.entry)) : (cur.decision === 'Averaged Down');
+        const taggedAvg = cur.decision === 'Averaged Down';
+        if ((closeInTime && worsePrice) || taggedAvg) {
+          run.push(cur);
+        } else {
+          flushRun();
+          run = [cur];
+        }
+      }
+      flushRun();
+    });
+
+    const totalActual = round2(seqs.reduce((s, x) => s + x.actualPnl, 0));
+    const totalNoAvg = round2(seqs.reduce((s, x) => s + x.noAvgPnl, 0));
+    const totalHardSl = round2(seqs.reduce((s, x) => s + x.hardSlPnl, 0));
+    const avgWins = seqs.filter(x => x.actualPnl > 0).length;
+    const avgAddons = seqs.length ? round2(seqs.reduce((s, x) => s + x.avgCount, 0) / seqs.length) : 0;
+    const allDrops = seqs.reduce((a, x) => a.concat(x.drops.filter(d => d !== 0)), []);
+    const meanDropPts = allDrops.length ? round2(allDrops.reduce((a, b) => a + b, 0) / allDrops.length) : 0;
+    return {
+      seqs: seqs.sort((a, b) => a.actualPnl - b.actualPnl),
+      count: seqs.length,
+      winRate: seqs.length ? Math.round((avgWins / seqs.length) * 100) : 0,
+      avgAddons,
+      meanDropPts,
+      totalActual,
+      totalNoAvg,
+      totalHardSl,
+      deltaNoAvg: round2(totalNoAvg - totalActual),
+      deltaHardSl: round2(totalHardSl - totalActual)
+    };
+  }
+
+  function detectWhipsawLoops(trades) {
+    const byDay = groupByDay(trades);
+    const loops = [];
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      let i = 0;
+      while (i < sorted.length - 1) {
+        const start = sorted[i];
+        if (!['CE', 'PE'].includes(start.optType) || start.pnl >= 0) { i++; continue; }
+        const idx = detectIndex(start.symbol);
+        const chain = [start];
+        let j = i + 1;
+        while (j < sorted.length) {
+          const prev = chain[chain.length - 1], cur = sorted[j];
+          const sameIdx = detectIndex(cur.symbol) === idx;
+          const flipped = ['CE', 'PE'].includes(cur.optType) && cur.optType !== prev.optType;
+          const pm = parseTimeMins(prev.exitTime || prev.time), cm = parseTimeMins(cur.time);
+          const quick = (pm != null && cm != null) ? (cm - pm >= 0 && cm - pm <= 30) : true;
+          if (sameIdx && flipped && quick && prev.pnl < 0) {
+            chain.push(cur);
+            j++;
+          } else break;
+        }
+        if (chain.length >= 2) {
+          const totalPnl = round2(chain.reduce((s, t) => s + t.pnl, 0));
+          const afterFirst = round2(totalPnl - chain[0].pnl);
+          loops.push({
+            date: d.date, index: idx, legs: chain, count: chain.length,
+            totalPnl, afterFirst, savedIfStopped: round2(-afterFirst)
+          });
+          i = j;
+        } else i++;
+      }
+    });
+    const totalPnl = round2(loops.reduce((s, l) => s + l.totalPnl, 0));
+    const totalSaved = round2(loops.reduce((s, l) => s + Math.max(0, l.savedIfStopped), 0));
+    return { loops: loops.sort((a, b) => a.totalPnl - b.totalPnl), count: loops.length, totalPnl, totalSaved };
+  }
+
+  function detectSizeTilt(trades) {
+    const byDay = groupByDay(trades);
+    const tilted = [], normal = [];
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1], cur = sorted[i];
+        if (prev.pnl < 0 && prev.qty > 0 && cur.qty >= prev.qty * 1.25) tilted.push(cur);
+        else normal.push(cur);
+      }
+    });
+    return { tilted: calcStats(tilted), normal: calcStats(normal) };
+  }
+
+  function detectGreenToRed(trades) {
+    const byDay = groupByDay(trades);
+    const days = [];
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      let run = 0, peak = 0;
+      sorted.forEach(t => { run = round2(run + t.pnl); if (run > peak) peak = run; });
+      if (peak >= 1000 && d.pnl < peak * 0.4) {
+        days.push({ date: d.date, peak, close: d.pnl, giveback: round2(peak - d.pnl), turnedRed: d.pnl < 0 });
+      }
+    });
+    return {
+      days: days.sort((a, b) => b.giveback - a.giveback),
+      count: days.length,
+      turnedRed: days.filter(x => x.turnedRed).length,
+      totalGiveback: round2(days.reduce((s, x) => s + x.giveback, 0))
+    };
+  }
+
+  function detectStrikeObsession(trades) {
+    const map = {};
+    trades.forEach(t => {
+      const k = `${t.date}|${String(t.symbol || '').trim().toUpperCase()}`;
+      (map[k] = map[k] || []).push(t);
+    });
+    const list = Object.keys(map).filter(k => map[k].length >= 3).map(k => {
+      const [date, symbol] = k.split('|');
+      return Object.assign({ date, symbol }, calcStats(map[k]));
+    }).sort((a, b) => a.net - b.net);
+    return { list, count: list.length, net: round2(list.reduce((s, x) => s + x.net, 0)) };
+  }
+
+  function detectFirstTradeAndDecay(trades) {
+    const byDay = groupByDay(trades);
+    const firstGreen = [], firstRed = [];
+    const buckets = [[], [], []]; // After 0 losses, 1 loss, 2+ losses
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      if (!sorted.length) return;
+      if (sorted[0].pnl > 0) firstGreen.push(d.pnl);
+      else if (sorted[0].pnl < 0) firstRed.push(d.pnl);
+      let redStreak = 0;
+      sorted.forEach(t => {
+        buckets[Math.min(2, redStreak)].push(t);
+        if (t.pnl < 0) redStreak++; else redStreak = 0;
+      });
+    });
+    const avg = arr => arr.length ? round2(arr.reduce((a, b) => a + b, 0) / arr.length) : 0;
+    return {
+      firstGreen: { n: firstGreen.length, avg: avg(firstGreen), greenDayPct: firstGreen.length ? Math.round((firstGreen.filter(x => x > 0).length / firstGreen.length) * 100) : 0 },
+      firstRed: { n: firstRed.length, avg: avg(firstRed), greenDayPct: firstRed.length ? Math.round((firstRed.filter(x => x > 0).length / firstRed.length) * 100) : 0 },
+      decay: [
+        Object.assign({ label: 'After 0 Losses' }, calcStats(buckets[0])),
+        Object.assign({ label: 'After 1 Loss' }, calcStats(buckets[1])),
+        Object.assign({ label: 'After 2+ Losses' }, calcStats(buckets[2]))
+      ]
+    };
+  }
+
   function buildInsights(trades) {
     const out = [];
     if (!trades.length) return [{ ico: 'fa-rocket', col: 'accent', title: 'Start logging trades', body: 'Add a trade or import an Excel/CSV sheet to unlock personalized edge insights.' }];
@@ -821,6 +1044,14 @@
     if (leak.revengeCount > 0) out.push({ ico: 'fa-fire', col: 'loss', title: `${leak.revengeCount} possible revenge trade(s)`, body: `Taken ≤10 min after a loss · Net impact: ${fmtINR(leak.revengePnl, true)}.` });
     if (s.avgHoldWin != null && s.avgHoldLoss != null && s.avgHoldLoss > s.avgHoldWin * 1.25) {
       out.push({ ico: 'fa-hourglass-half', col: 'amber', title: 'Holding losers longer than winners', body: `Avg win hold: ${s.avgHoldWin} min vs avg loss hold: ${s.avgHoldLoss} min. Cut losers faster!` });
+    }
+    const av = detectAveraging(trades);
+    if (av.count > 0 && av.totalActual < 0) {
+      out.push({ ico: 'fa-layer-group', col: 'loss', title: `Averaging-down leak (${av.count} seq · avg ${av.avgAddons} add-ons)`, body: `Actual ${fmtINR(av.totalActual)} vs 1st-entry-only ${fmtINR(av.totalNoAvg, true)} (avg drop ${av.meanDropPts} pts).` });
+    }
+    const wl = detectWhipsawLoops(trades);
+    if (wl.count > 0 && wl.totalSaved > 0) {
+      out.push({ ico: 'fa-rotate', col: 'loss', title: `${wl.count} CE↔PE whipsaw loop(s) detected`, body: `Stopping after 1st red leg would have saved ${fmtINR(wl.totalSaved)}.` });
     }
     return out;
   }
@@ -1353,6 +1584,7 @@
         const dir = open.side === 'SELL' ? -1 : 1;
         const gross = round2((leg.price - open.price) * mQty * dir);
         const ch = round2((open.charges * (mQty / open.origQty)) + (leg.charges * (mQty / leg.qty)));
+        const stacked = open.avgEntries && open.avgEntries.length >= 2 ? open.avgEntries.slice() : null;
         paired.push({
           id: 'fifo_' + Date.now() + '_' + paired.length,
           date: open.date, time: open.time, exitTime: leg.time,
@@ -1360,12 +1592,26 @@
           symbol: sym, optType: detectOptType(sym, leg.optType), side: open.side,
           qty: mQty, entry: open.price, exit: leg.price, charges: ch, grossPnl: gross,
           pnl: round2(gross - ch), setup: 'Imported (FIFO)', grade: 'B', mood: 'Calm',
-          notes: `Paired from ${fileName}`, source: fileName
+          decision: stacked ? 'Averaged Down' : '',
+          mistake: stacked && (gross - ch) < 0 ? 'Over-sized' : '',
+          avgEntries: stacked || undefined,
+          notes: stacked ? `Auto-detected ${stacked.length - 1} avg add-on(s) from ${fileName}` : `Paired from ${fileName}`,
+          source: fileName
         });
         open.qty -= mQty; qtyLeft -= mQty;
         if (open.qty <= 0) queue.shift();
       }
-      if (qtyLeft > 0) queue.push({ side: leg.side, qty: qtyLeft, origQty: leg.qty, price: leg.price, date: leg.date, time: leg.time, charges: leg.charges });
+      if (qtyLeft > 0) {
+        const entryRec = { side: leg.side, qty: qtyLeft, origQty: leg.qty, price: leg.price, date: leg.date, time: leg.time, charges: leg.charges };
+        if (queue.length && queue[0].side === leg.side) {
+          // Track exact stacked same-side averaging legs onto the active position!
+          const head = queue[0];
+          head.avgEntries = head.avgEntries || [{ price: head.price, qty: head.qty, time: head.time }];
+          head.avgEntries.push({ price: leg.price, qty: qtyLeft, time: leg.time });
+          entryRec.avgEntries = head.avgEntries.slice();
+        }
+        queue.push(entryRec);
+      }
     });
     return paired;
   }
@@ -1711,6 +1957,88 @@
           <div class="hero-pace-row"><span class="txt-dim">Daily Target Gap</span><b class="${actualAvgDaily >= reqDaily ? 'txt-win' : 'txt-loss'} tabular">${actualAvgDaily >= reqDaily ? 'ON PACE ✓' : fmtINR(reqDaily - actualAvgDaily) + ' short'}</b></div>
         </div>
       </section>
+
+
+      ${(function () {
+        const av = detectAveraging(trades);
+        const wl = detectWhipsawLoops(trades);
+        const tilt = detectSizeTilt(trades);
+        const gtr = detectGreenToRed(trades);
+        const obs = detectStrikeObsession(trades);
+        const ft = detectFirstTradeAndDecay(trades);
+        return `
+          <div class="sec-h"><h2>Auto-Detected Behavioral Patterns <span class="sub">Zero manual tagging required</span></h2></div>
+
+          <div class="grid-2" style="margin-bottom:16px">
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-layer-group txt-amber"></i> Averaging-Down Analyzer</h2><span class="tag ${av.count ? (av.totalActual >= 0 ? 'win' : 'loss') : ''}">${av.count} sequence(s)</span></div>
+              ${av.count ? `
+                <div class="wf-grid" style="margin-bottom:12px">
+                  <div class="wf-box"><span>Actual Avg P&amp;L</span><b class="${av.totalActual >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(av.totalActual, true)}</b></div>
+                  <div class="wf-box"><span>If No Averaging</span><b class="${av.totalNoAvg >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(av.totalNoAvg, true)}</b></div>
+                  <div class="wf-box"><span>If Hard SL on #1</span><b class="txt-amber tabular">${fmtINR(av.totalHardSl, true)}</b></div>
+                </div>
+                <div class="txt-dim" style="font-size:.75rem;margin-bottom:10px">Avg <b>${av.avgAddons} add-on(s)</b> per sequence · spaced every <b>${Math.abs(av.meanDropPts)} pts</b> · Win rate: <b>${av.winRate}%</b>. ${av.deltaNoAvg > 0 ? `<b class="txt-loss">No averaging saves ${fmtINR(av.deltaNoAvg)}!</b>` : `<b class="txt-win">Averaging added ${fmtINR(Math.abs(av.deltaNoAvg))} net.</b>`}</div>
+                ${av.seqs.slice(0, 5).map(sq => `
+                  <div class="ins-item" style="margin-bottom:8px;flex-direction:column;gap:5px">
+                    <div style="display:flex;justify-content:space-between;width:100%;gap:8px;flex-wrap:wrap">
+                      <b>${esc(sq.symbol)} <span class="tag">${sq.avgCount} avg · ${fmtDate(sq.date)}</span></b>
+                      <b class="tabular ${sq.actualPnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(sq.actualPnl, true)}</b>
+                    </div>
+                    <div class="loop-chain">
+                      ${sq.entries.map((en, i) => `<span class="loop-leg">${i ? 'Avg#' + i : 'In'}: ₹${en.price} (${en.qty})</span>`).join('<span class="loop-arr">→</span>')}
+                      <span class="loop-arr">⇒</span>
+                      <span class="loop-leg ${sq.actualPnl >= 0 ? 'grn' : 'red'}">Exit ₹${sq.exitPrice}</span>
+                    </div>
+                    <span class="txt-dim" style="font-size:.71rem">Spaced every <b>${sq.drops.map(d => Math.abs(d) + 'p').join(' / ')}</b> · No-avg: <b>${fmtINR(sq.noAvgPnl, true)}</b> · Avg-later (2×): <b>${fmtINR(sq.lateAvgPnl, true)}</b> · Hard SL: <b>${fmtINR(sq.hardSlPnl, true)}</b></span>
+                  </div>`).join('')}
+              ` : '<div class="empty" style="padding:20px"><i class="fas fa-layer-group"></i><h3>No averaging-down detected</h3><p>Import a raw orderbook (FIFO) or multiple same-side entries on the same symbol to see exact spacing &amp; what-if scenarios.</p></div>'}
+            </div>
+
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-rotate txt-loss"></i> CE ↔ PE Whipsaw Loops</h2><span class="tag ${wl.count ? 'loss' : 'win'}">${wl.count ? wl.count + ' loop(s)' : 'Clean!'}</span></div>
+              ${wl.count ? `
+                <div class="wf-grid" style="margin-bottom:12px">
+                  <div class="wf-box"><span>Loop Count</span><b>${wl.count}</b></div>
+                  <div class="wf-box"><span>Total Burned</span><b class="txt-loss tabular">${fmtINR(wl.totalPnl)}</b></div>
+                  <div class="wf-box"><span>Stop After #1 Saves</span><b class="txt-win tabular">+${fmtINR(wl.totalSaved)}</b></div>
+                </div>
+                ${wl.loops.slice(0, 5).map(lp => `
+                  <div class="ins-item" style="margin-bottom:8px;flex-direction:column;gap:5px;border-color:rgba(var(--loss-rgb),.32)">
+                    <div style="display:flex;justify-content:space-between;width:100%;gap:8px">
+                      <b>${esc(lp.index)} · ${fmtDate(lp.date)} (${lp.count} flips)</b>
+                      <b class="txt-loss tabular">${fmtINR(lp.totalPnl)}</b>
+                    </div>
+                    <div class="loop-chain">
+                      ${lp.legs.map(lg => `<span class="loop-leg ${lg.pnl >= 0 ? 'grn' : 'red'}">${lg.optType} ${fmtShortINR(lg.pnl)}</span>`).join('<span class="loop-arr">→</span>')}
+                    </div>
+                    <span class="txt-dim" style="font-size:.71rem">Fix: After 1st red leg, pause 20 min before flipping CE↔PE. Would have saved <b class="txt-win">+${fmtINR(Math.max(0, lp.savedIfStopped))}</b>.</span>
+                  </div>`).join('')}
+              ` : '<div class="empty" style="padding:20px"><i class="fas fa-circle-check txt-win"></i><h3>No CE↔PE revenge loops!</h3><p>Awesome self-control — you did not rapidly flip directions chasing losses.</p></div>'}
+            </div>
+          </div>
+
+          <div class="grid-3" style="margin-bottom:16px">
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-chart-line txt-loss"></i> Loss-Streak Win Decay</h2></div>
+              ${ft.decay.map(d => `<div class="decay-row"><span class="decay-lbl">${d.label}</span><div class="decay-track"><i style="width:${d.n ? Math.round(d.wr) : 0}%;background:${d.wr >= 50 ? 'var(--win)' : 'var(--loss)'}"></i></div><span class="decay-val ${d.net >= 0 ? 'txt-win' : 'txt-loss'}">${d.n ? Math.round(d.wr) + '% (' + d.n + ')' : '—'}</span></div>`).join('')}
+              <div class="txt-dim" style="font-size:.72rem;margin-top:8px">Day 1st Trade Green → <b>${ft.firstGreen.greenDayPct}%</b> green days (avg ${fmtINR(ft.firstGreen.avg, true)})<br>Day 1st Trade Red → <b>${ft.firstRed.greenDayPct}%</b> green days (avg ${fmtINR(ft.firstRed.avg, true)})</div>
+            </div>
+
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-arrow-up-right-dots txt-amber"></i> Size Tilt &amp; Giveback</h2></div>
+              <div class="row-item"><div class="ri-m"><b>Post-Loss Upsizing (≥1.25× Qty)</b><small>${tilt.tilted.n} trade(s) · ${Math.round(tilt.tilted.wr)}% WR</small></div><b class="tabular ${tilt.tilted.net >= 0 ? 'txt-win' : 'txt-loss'}">${tilt.tilted.n ? fmtINR(tilt.tilted.net, true) : 'Clean!'}</b></div>
+              <div class="row-item"><div class="ri-m"><b>Normal-Size Trades</b><small>${tilt.normal.n} trade(s) · ${Math.round(tilt.normal.wr)}% WR</small></div><b class="tabular ${tilt.normal.net >= 0 ? 'txt-win' : 'txt-loss'}">${tilt.normal.n ? fmtINR(tilt.normal.net, true) : '—'}</b></div>
+              <div class="row-item"><div class="ri-m"><b>Profit Giveback Days</b><small>${gtr.count} day(s) · ${gtr.turnedRed} turned red</small></div><b class="tabular txt-loss">${gtr.count ? '-' + fmtINR(gtr.totalGiveback) : 'Clean!'}</b></div>
+            </div>
+
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-bullseye txt-sky"></i> Same-Strike Obsession</h2></div>
+              ${obs.count ? obs.list.slice(0, 4).map(o => `<div class="row-item"><div class="ri-m"><b>${esc(o.symbol)}</b><small>${fmtDate(o.date)} · ${o.n} re-entries · ${Math.round(o.wr)}% WR</small></div><b class="tabular ${o.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(o.net, true)}</b></div>`).join('') : '<div class="empty" style="padding:18px"><i class="fas fa-circle-check txt-win"></i><p>No 3+ same-contract loops detected.</p></div>'}
+            </div>
+          </div>
+        `;
+      })()}
 
       <div class="sec-h" style="margin-top:4px"><h2>Top 3 Levers to Hit Your Target</h2></div>
       <div class="lever-grid">${levers.map(l => `<div class="lever-card ${l.cls}"><b>${esc(l.title)}</b><p>${esc(l.desc)}</p><div class="lever-gain ${l.cls === 'loss' ? 'txt-loss' : 'txt-win'}">${esc(l.gain)}</div></div>`).join('')}</div>
