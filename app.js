@@ -449,16 +449,20 @@
     if (!TK_API.token) { setSyncUI('error', 'Sign in'); return; }
     setSyncUI(localStorage.getItem(PEND_KEY) === '1' ? 'error' : 'synced', localStorage.getItem(PEND_KEY) === '1' ? 'Pending' : 'Synced');
   }
+  let _pushInFlight = false;
+  let _pushAgain = false;
   function scheduleCloudPush() {
     if (!isCloudConfigured() || !TK_API.token || state.isDemo) { refreshSyncBadge(); return; }
     try { localStorage.setItem(PEND_KEY, '1'); } catch (e) {}
     setSyncUI('saving', 'Saving…');
     clearTimeout(_pushTimer);
-    _pushTimer = setTimeout(() => pushToCloud(true), 1200);
+    _pushTimer = setTimeout(() => pushToCloud(true), 250);
   }
   async function pushToCloud(silent) {
     if (!isCloudConfigured() || !TK_API.token) { if (!silent) openSyncModal(); return false; }
     if (navigator.onLine === false) { setSyncUI('error', 'Offline'); return false; }
+    if (_pushInFlight) { _pushAgain = true; return true; }
+    _pushInFlight = true;
     setSyncUI('saving', 'Saving…');
     try {
       const entries = serializeChunkedEntries(state);
@@ -476,11 +480,15 @@
       setSyncUI('error', 'Pending');
       if (!silent) toast('Sync paused: ' + (e.message || 'error'), 'loss');
       return false;
+    } finally {
+      _pushInFlight = false;
+      if (_pushAgain) { _pushAgain = false; pushToCloud(true); }
     }
   }
-  async function pullFromCloud(silent) {
+  async function pullFromCloud(silent, forceFull) {
     if (!isCloudConfigured() || !TK_API.token) { if (!silent) openSyncModal(); return false; }
-    const ifRev = silent ? (localStorage.getItem(REV_KEY) || '') : '';
+    if (_pushInFlight) return false;
+    const ifRev = (silent && !forceFull) ? (localStorage.getItem(REV_KEY) || '') : '';
     try {
       const res = await TK_API.getAll(ifRev);
       if (res && res.unchanged) { refreshSyncBadge(); if (!silent) toast('Already up to date!', 'win'); return true; }
@@ -1924,7 +1932,11 @@
   nav('home'); refreshSyncBadge();
   if (isCloudConfigured() && TK_API.token) {
     maybeRefreshToken();
-    if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) pushToCloud(true);
-    else autoSyncPull(true);
+    if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) {
+      pushToCloud(true).then(() => pullFromCloud(true, true));
+    } else {
+      setSyncUI('saving', 'Syncing…');
+      pullFromCloud(true, true);
+    }
   }
 })();
