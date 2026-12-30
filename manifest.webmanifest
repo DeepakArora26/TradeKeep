@@ -1,0 +1,17 @@
+{
+  "name": "TradeKeep — Trading Journal & Edge Analyzer",
+  "short_name": "TradeKeep",
+  "description": "Track daily P&L, import Excel/CSV tradebooks, analyze CE vs PE & best trading hours, enforce rules, hit 5-year targets, and level up your trading discipline.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b0d0c",
+  "theme_color": "#0b0d0c",
+  "icons": [
+    {
+      "src": "./assets/tradekeep-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

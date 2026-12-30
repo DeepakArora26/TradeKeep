@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="tkBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171b19"/>
+      <stop offset="100%" stop-color="#0b0d0c"/>
+    </linearGradient>
+    <linearGradient id="tkUp" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="tkAc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#tkBg)" stroke="rgba(245,158,11,0.28)" stroke-width="2"/>
+  <!-- Candlestick 1 (vermilion) -->
+  <line x1="34" y1="68" x2="34" y2="96" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+  <rect x="27" y="74" width="14" height="16" rx="4" fill="#ef4444"/>
+  <!-- Candlestick 2 (violet) -->
+  <line x1="60" y1="48" x2="60" y2="88" stroke="url(#tkAc)" stroke-width="4" stroke-linecap="round"/>
+  <rect x="53" y="56" width="14" height="24" rx="4" fill="url(#tkAc)"/>
+  <!-- Candlestick 3 (emerald breakout) -->
+  <line x1="86" y1="28" x2="86" y2="74" stroke="url(#tkUp)" stroke-width="4" stroke-linecap="round"/>
+  <rect x="79" y="36" width="14" height="30" rx="4" fill="url(#tkUp)"/>
+  <!-- Ascending momentum arc -->
+  <path d="M26 88 C46 72, 64 58, 96 28" fill="none" stroke="#f5b74a" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="1 0" opacity="0.9"/>
+  <polygon points="101,23 91,25 99,33" fill="#f5b74a"/>
+</svg>
