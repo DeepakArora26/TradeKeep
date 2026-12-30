@@ -450,7 +450,7 @@
     setSyncUI(localStorage.getItem(PEND_KEY) === '1' ? 'error' : 'synced', localStorage.getItem(PEND_KEY) === '1' ? 'Pending' : 'Synced');
   }
   function scheduleCloudPush() {
-    if (!isCloudConfigured() || !TK_API.token) { refreshSyncBadge(); return; }
+    if (!isCloudConfigured() || !TK_API.token || state.isDemo) { refreshSyncBadge(); return; }
     try { localStorage.setItem(PEND_KEY, '1'); } catch (e) {}
     setSyncUI('saving', 'Saving…');
     clearTimeout(_pushTimer);
@@ -1840,11 +1840,17 @@
     confirmClearAll: () => openModal(`<div class="modal-head"><h2><i class="fas fa-triangle-exclamation txt-loss"></i> Clear All Trades?</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
       <p class="txt-dim" style="font-size:.82rem;margin-bottom:14px">Clears all trades, imports, rule logs, day notes, pre-market plans, and resets bonus XP. Your rules &amp; targets stay intact.</p>
       <div class="modal-foot"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn loss-btn" onclick="TK.clearAllData()"><i class="fas fa-trash"></i> Clear Journal</button></div>`),
-    clearAllData: () => {
+    clearAllData: async () => {
       state.trades = []; state.imports = []; state.ruleLogs = {}; state.dayNotes = {}; state.prePlans = {};
       state.xpBonus = 0; state.xpPenalty = 0; state.isDemo = false; ui.range = 'ALL'; ui.calMonth = null;
-      saveState(state, true); closeModal(); toast('Started clean — demo data removed!', 'win'); nav('home');
-      if (isCloudConfigured() && TK_API.token) pushToCloud(true);
+      saveState(state, true); closeModal(); nav('home');
+      if (isCloudConfigured() && TK_API.token) {
+        try { localStorage.setItem(PEND_KEY, '1'); } catch (e) {}
+        const ok = await pushToCloud(false);
+        if (ok) toast('Clean state synced to Google Sheets!', 'win');
+      } else {
+        toast('Started clean — demo data removed!', 'win');
+      }
     },
     openSyncModal,
     pushNow: async () => { await pushToCloud(false); openSyncModal(); },
@@ -1894,12 +1900,31 @@
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('globalSearch')?.focus(); }
     if (e.key === 'Escape') { closeModal(); closeDayDrawer(); toggleMoreSheet(false); document.getElementById('imgModal')?.classList.remove('show'); }
   });
-  window.addEventListener('online', () => { if (isCloudConfigured() && TK_API.token && localStorage.getItem(PEND_KEY) === '1') pushToCloud(true); });
+  let _lastAutoPull = 0;
+  function autoSyncPull(force) {
+    if (!isCloudConfigured() || !TK_API.token || navigator.onLine === false) return;
+    if (document.visibilityState === 'hidden') return;
+    if (!force && Date.now() - _lastAutoPull < 12000) return;
+    // Never overwrite cloud with demo data; always pull first!
+    if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) { pushToCloud(true); return; }
+    _lastAutoPull = Date.now();
+    pullFromCloud(true);
+  }
+  window.addEventListener('online', () => {
+    if (isCloudConfigured() && TK_API.token) {
+      if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) pushToCloud(true);
+      else autoSyncPull(true);
+    }
+  });
+  window.addEventListener('focus', () => autoSyncPull(false));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoSyncPull(false); });
+  setInterval(() => autoSyncPull(false), 25000);
 
   if (state.theme === 'light') document.body.classList.add('light');
   nav('home'); refreshSyncBadge();
   if (isCloudConfigured() && TK_API.token) {
     maybeRefreshToken();
-    if (localStorage.getItem(PEND_KEY) === '1') pushToCloud(true); else pullFromCloud(true);
+    if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) pushToCloud(true);
+    else autoSyncPull(true);
   }
 })();
