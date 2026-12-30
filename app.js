@@ -422,14 +422,18 @@
     if (!data.tk_meta) return null;
     const meta = typeof data.tk_meta === 'string' ? JSON.parse(data.tk_meta) : data.tk_meta;
     const trades = [], ruleLogs = {};
-    Object.keys(data).forEach(k => {
-      if (k.startsWith('tk_trades_')) {
-        const arr = typeof data[k] === 'string' ? JSON.parse(data[k]) : data[k];
-        if (Array.isArray(arr)) trades.push.apply(trades, arr);
-      } else if (k.startsWith('tk_logs_')) {
-        const obj = typeof data[k] === 'string' ? JSON.parse(data[k]) : data[k];
-        if (obj && typeof obj === 'object') Object.assign(ruleLogs, obj);
-      }
+    const manifest = data.tk_months ? (typeof data.tk_months === 'string' ? JSON.parse(data.tk_months) : data.tk_months) : null;
+    const tKeys = manifest && Array.isArray(manifest.trades) ? manifest.trades.map(ym => 'tk_trades_' + ym) : Object.keys(data).filter(k => k.startsWith('tk_trades_'));
+    const lKeys = manifest && Array.isArray(manifest.logs) ? manifest.logs.map(ym => 'tk_logs_' + ym) : Object.keys(data).filter(k => k.startsWith('tk_logs_'));
+    tKeys.forEach(k => {
+      if (!data[k]) return;
+      const arr = typeof data[k] === 'string' ? JSON.parse(data[k]) : data[k];
+      if (Array.isArray(arr)) trades.push.apply(trades, arr);
+    });
+    lKeys.forEach(k => {
+      if (!data[k]) return;
+      const obj = typeof data[k] === 'string' ? JSON.parse(data[k]) : data[k];
+      if (obj && typeof obj === 'object') Object.assign(ruleLogs, obj);
     });
     return ensureStateShape(Object.assign({}, meta, { trades, ruleLogs }));
   }
@@ -908,6 +912,8 @@
           <button type="button" class="btn" onclick="TK.nav('import')"><i class="fas fa-file-excel txt-win"></i> Import Sheet</button>
         </div>
       </div>
+
+      ${state.isDemo ? `<div class="breaker warn" style="justify-content:space-between;flex-wrap:wrap"><div style="display:flex;align-items:center;gap:12px"><i class="fas fa-flask txt-amber"></i><div><b>Viewing Demo Data</b><span>These sample trades are only for previewing charts. Click Start Clean to wipe them (and sync cleanly to Google Sheets).</span></div></div><button type="button" class="btn prim sm" onclick="TK.clearAllData()"><i class="fas fa-broom"></i> Start Clean</button></div>` : ''}
 
       ${breaker ? `<div class="breaker ${breaker.level === 'warn' ? 'warn' : ''}"><i class="fas fa-hand ${breaker.level === 'warn' ? 'txt-amber' : 'txt-loss'}"></i><div><b>${esc(breaker.title)}</b><span>${esc(breaker.body)}</span></div></div>` : ''}
 
@@ -1837,7 +1843,8 @@
     clearAllData: () => {
       state.trades = []; state.imports = []; state.ruleLogs = {}; state.dayNotes = {}; state.prePlans = {};
       state.xpBonus = 0; state.xpPenalty = 0; state.isDemo = false; ui.range = 'ALL'; ui.calMonth = null;
-      saveState(); closeModal(); toast('Journal cleared — ready for your real data!', 'xp'); nav('home');
+      saveState(state, true); closeModal(); toast('Started clean — demo data removed!', 'win'); nav('home');
+      if (isCloudConfigured() && TK_API.token) pushToCloud(true);
     },
     openSyncModal,
     pushNow: async () => { await pushToCloud(false); openSyncModal(); },
@@ -1867,7 +1874,16 @@
         TK_API.setToken(res.token); localStorage.setItem(USER_KEY, res.username || u);
         if (res.rev != null) localStorage.setItem(REV_KEY, String(res.rev));
         const parsed = deserializeChunkedData(res.data);
-        if (parsed) { state = parsed; saveState(state, true); } else { await pushToCloud(true); }
+        if (parsed) {
+          state = parsed; saveState(state, true);
+        } else {
+          if (state.isDemo) {
+            state.trades = []; state.imports = []; state.ruleLogs = {}; state.dayNotes = {}; state.prePlans = {};
+            state.xpBonus = 0; state.xpPenalty = 0; state.isDemo = false;
+          }
+          saveState(state, true);
+          await pushToCloud(true);
+        }
         refreshSyncBadge(); fireConfetti(); toast(res.created ? 'Admin created & synced!' : 'Signed in & synced!', 'win'); closeModal(); nav(ui.view);
       } catch (e) { openSyncModal(e.message || 'Failed to fetch'); }
     },
