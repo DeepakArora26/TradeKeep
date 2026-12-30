@@ -322,8 +322,9 @@
     st.targets = Array.isArray(st.targets) ? st.targets : [];
     st.rewards = Array.isArray(st.rewards) ? st.rewards : DEFAULT_REWARDS.map(r => Object.assign({}, r));
     st.imports = Array.isArray(st.imports) ? st.imports : [];
+    const _hadTueMig = !!(st.settings && st.settings.niftyTueMigrated);
     st.settings = Object.assign(defaultSettings(), st.settings || {});
-    if (!st.settings.niftyTueMigrated) {
+    if (!_hadTueMig) {
       if (Array.isArray(st.settings.expiryDays) && st.settings.expiryDays.length === 1 && st.settings.expiryDays[0] === 4) {
         st.settings.expiryDays = [2];
       }
