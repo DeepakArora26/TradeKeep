@@ -1020,6 +1020,110 @@
     };
   }
 
+
+  /* ===================== INSTITUTIONAL PROP DESK AUDIT (8 Quantitative Edge Detectors) ===================== */
+  function calcPropDeskAudit(trades) {
+    const s = calcStats(trades);
+    if (!trades.length) return null;
+
+    // 1. Right-Tail / Outlier Concentration (Ex-Top-2 & Ex-Top-10% wins)
+    const sortedDesc = trades.slice().sort((a, b) => b.pnl - a.pnl);
+    const dropTop2 = sortedDesc.slice(2);
+    const exTop2Pnl = round2(dropTop2.reduce((a, t) => a + t.pnl, 0));
+    const top2Sum = round2(sortedDesc.slice(0, 2).reduce((a, t) => a + t.pnl, 0));
+    const dropN10 = Math.max(1, Math.floor(trades.filter(t => t.pnl > 0).length * 0.1));
+    const exTop10 = calcStats(sortedDesc.slice(dropN10));
+    const lotteryRisk = s.net > 0 && exTop2Pnl < 0;
+
+    // 2. Payoff Asymmetry, Break-Even WR & Half-Kelly Optimal Risk %
+    const payoff = s.avgLoss > 0 ? s.avgWin / s.avgLoss : (s.avgWin > 0 ? 3 : 0);
+    const breakEvenWR = payoff > 0 ? (1 / (1 + payoff)) * 100 : 50;
+    const edgeMargin = s.wr - breakEvenWR;
+    const pWin = s.wr / 100;
+    const rawKelly = payoff > 0 ? (pWin - ((1 - pWin) / payoff)) * 100 : 0;
+    const halfKelly = Math.max(0, Math.min(2.5, round2(rawKelly * 0.5)));
+
+    // 3. Van Tharp System Quality Number (SQN)
+    const pnls = trades.map(t => Number(t.pnl) || 0);
+    const mean = pnls.reduce((a, b) => a + b, 0) / pnls.length;
+    const variance = pnls.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / Math.max(1, pnls.length);
+    const std = Math.sqrt(variance);
+    const sqn = std > 0 ? round2((mean / std) * Math.sqrt(Math.min(pnls.length, 100))) : 0;
+    const sqnLabel = sqn >= 5 ? 'Superb' : sqn >= 3 ? 'Excellent' : sqn >= 2 ? 'Good' : sqn >= 1 ? 'Average' : 'Poor / Negative';
+
+    // 4. Capital Turnover & Fee-to-Turnover Churn Ratio
+    const turnover = trades.reduce((sum, t) => sum + Math.abs((Number(t.entry) || 0) * (Number(t.qty) || 0)), 0);
+    const retPer1kTurn = turnover > 0 ? round2((s.net / turnover) * 1000) : 0;
+    const feePer100 = round2((s.charges / trades.length) * 100);
+    const byDay = groupByDay(trades);
+    const churnDays = Object.values(byDay).filter(d => d.charges >= Math.abs(d.pnl) && d.trades.length >= 3).length;
+
+    // 5. Monte Carlo Bootstrap (1,000 runs over next 60 trades — pure client-side!)
+    const runs = 1000, horizon = Math.min(60, Math.max(20, trades.length));
+    const drawdowns = [], finals = [];
+    let profitableRuns = 0;
+    // Seeded-ish lightweight PRNG so metrics stay stable inside a render pass
+    let seed = (trades.length * 9301 + Math.abs(Math.round(s.net)) * 49297 + 233280) % 2147483647;
+    const rnd = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+    for (let r = 0; r < runs; r++) {
+      let eq = 0, pk = 0, mdd = 0;
+      for (let k = 0; k < horizon; k++) {
+        eq += pnls[Math.floor(rnd() * pnls.length)];
+        if (eq > pk) pk = eq;
+        if (pk - eq > mdd) mdd = pk - eq;
+      }
+      if (eq > 0) profitableRuns++;
+      drawdowns.push(mdd);
+      finals.push(eq);
+    }
+    drawdowns.sort((a, b) => a - b);
+    finals.sort((a, b) => a - b);
+    const mc = {
+      horizon,
+      p95DD: Math.round(drawdowns[Math.floor(runs * 0.95)]),
+      medianNet: Math.round(finals[Math.floor(runs * 0.5)]),
+      winProb: Math.round((profitableRuns / runs) * 100)
+    };
+
+    // 6. Option Premium-Bucket Edge (Cheap OTM Lotto vs ATM vs Deep ITM)
+    const premDefs = [
+      { label: '₹0–40 (Lotto OTM)', test: p => p > 0 && p < 40 },
+      { label: '₹40–100 (Mid OTM)', test: p => p >= 40 && p < 100 },
+      { label: '₹100–200 (Sweet ATM)', test: p => p >= 100 && p < 200 },
+      { label: '₹200+ (Deep ITM)', test: p => p >= 200 }
+    ];
+    const premBuckets = premDefs.map(b => Object.assign({ label: b.label }, calcStats(trades.filter(t => ['CE', 'PE'].includes(t.optType) && b.test(Number(t.entry) || 0)))));
+
+    // 7. Profit Factor by Trade Sequence # of the Day (Trade #1 vs #2 vs #3 vs #4+)
+    const seqBuckets = [[], [], [], []];
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      sorted.forEach((t, i) => seqBuckets[Math.min(3, i)].push(t));
+    });
+    const seqStats = ['Trade #1', 'Trade #2', 'Trade #3', 'Trade #4+'].map((lbl, i) => Object.assign({ label: lbl }, calcStats(seqBuckets[i])));
+
+    // 8. Cutoff Time Counterfactual ("What if I closed my desk at X:XX?")
+    const cutoffs = [
+      { label: 'Stop @ 10:30 AM', maxMin: 630 },
+      { label: 'Stop @ 11:30 AM', maxMin: 690 },
+      { label: 'Stop @ 12:30 PM', maxMin: 750 },
+      { label: 'Stop @ 01:30 PM', maxMin: 810 },
+      { label: 'Full Day (3:30 PM)', maxMin: 9999 }
+    ].map(c => {
+      const sub = trades.filter(t => (parseTimeMins(t.time) || 0) < c.maxMin);
+      return Object.assign({ label: c.label }, calcStats(sub));
+    });
+    const bestCutoff = cutoffs.slice().sort((a, b) => b.net - a.net)[0];
+
+    return {
+      exTop2Pnl, top2Sum, exTop10, lotteryRisk,
+      payoff: round2(payoff), breakEvenWR: Math.round(breakEvenWR), edgeMargin: Math.round(edgeMargin), halfKelly,
+      sqn, sqnLabel,
+      turnover: Math.round(turnover), retPer1kTurn, feePer100, churnDays,
+      mc, premBuckets, seqStats, cutoffs, bestCutoff
+    };
+  }
+
   function buildInsights(trades) {
     const out = [];
     if (!trades.length) return [{ ico: 'fa-rocket', col: 'accent', title: 'Start logging trades', body: 'Add a trade or import an Excel/CSV sheet to unlock personalized edge insights.' }];
@@ -1052,6 +1156,12 @@
     const wl = detectWhipsawLoops(trades);
     if (wl.count > 0 && wl.totalSaved > 0) {
       out.push({ ico: 'fa-rotate', col: 'loss', title: `${wl.count} CE↔PE whipsaw loop(s) detected`, body: `Stopping after 1st red leg would have saved ${fmtINR(wl.totalSaved)}.` });
+    }
+    const pd = calcPropDeskAudit(trades);
+    if (pd && pd.lotteryRisk) {
+      out.push({ ico: 'fa-dice', col: 'loss', title: 'Lottery-dependency warning', body: `Top 2 trades made ${fmtINR(pd.top2Sum, true)}; without them net is ${fmtINR(pd.exTop2Pnl, true)}.` });
+    } else if (pd && pd.bestCutoff && pd.bestCutoff.net > s.net + 500) {
+      out.push({ ico: 'fa-stopwatch', col: 'amber', title: `Prop Desk Tip: ${pd.bestCutoff.label}`, body: `Closing earlier turns net P&L from ${fmtINR(s.net, true)} → ${fmtINR(pd.bestCutoff.net, true)}!` });
     }
     return out;
   }
@@ -1413,7 +1523,56 @@
           <div class="row-item"><div class="ri-m"><b>1+ Rule Broken</b><small>${ri.noCnt} days avg</small></div><b class="tabular txt-loss">${fmtINR(ri.noAvg, true)}</b></div>
           ${Object.keys(moods).slice(0, 3).map(k => { const g = calcStats(moods[k]); return `<div class="row-item"><div class="ri-m"><b>${esc(k)}</b><small>${g.n}t · ${Math.round(g.wr)}% WR</small></div><b class="tabular ${g.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(g.net)}</b></div>`; }).join('')}
         </div>
-      </div>`;
+      </div>
+
+      ${(function () {
+        const pd = calcPropDeskAudit(trades);
+        if (!pd) return '';
+        return `
+          <div class="sec-h" style="margin-top:26px"><h2><i class="fas fa-building-columns txt-amber"></i> Institutional Prop Desk Audit <span class="sub">Van Tharp SQN · Half-Kelly · Monte Carlo · Execution Quality</span></h2></div>
+
+          <div class="prop-kpis">
+            <div class="prop-tile"><span>System Quality (SQN)</span><b class="${pd.sqn >= 2 ? 'txt-win' : pd.sqn >= 1 ? 'txt-amber' : 'txt-loss'} tabular">${pd.sqn.toFixed(2)}</b><small>${pd.sqnLabel}</small></div>
+            <div class="prop-tile"><span>Payoff / Break-Even WR</span><b class="tabular">${pd.payoff.toFixed(2)}x <span class="txt-dim" style="font-size:.82rem">/ ${pd.breakEvenWR}%</span></b><small>${pd.edgeMargin >= 0 ? `<b class="txt-win">+${pd.edgeMargin}% edge above BE</b>` : `<b class="txt-loss">${pd.edgeMargin}% below BE</b>`}</small></div>
+            <div class="prop-tile"><span>Half-Kelly Optimal Risk</span><b class="txt-amber tabular">${pd.halfKelly.toFixed(2)}%</b><small>Safe max risk / trade</small></div>
+            <div class="prop-tile"><span>Ex-Top-2 Outlier P&amp;L</span><b class="${pd.exTop2Pnl >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtShortINR(pd.exTop2Pnl)}</b><small>${pd.lotteryRisk ? '⚠️ Lottery-dependent!' : 'Core edge holds ✓'}</small></div>
+          </div>
+
+          <div class="grid-2" style="margin-bottom:15px">
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-dice txt-sky"></i> Monte Carlo Risk (${pd.mc.horizon} Trades × 1,000)</h2><span class="tag ${pd.mc.winProb >= 65 ? 'win' : pd.mc.winProb >= 50 ? 'amber' : 'loss'}">${pd.mc.winProb}% profitable</span></div>
+              <div class="wf-grid">
+                <div class="wf-box"><span>Median Net</span><b class="${pd.mc.medianNet >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtShortINR(pd.mc.medianNet)}</b></div>
+                <div class="wf-box"><span>95th-%ile Max DD</span><b class="txt-loss tabular">-${fmtShortINR(pd.mc.p95DD)}</b></div>
+                <div class="wf-box"><span>Win Probability</span><b class="tabular">${pd.mc.winProb}%</b></div>
+              </div>
+              <div class="txt-dim" style="font-size:.73rem;margin-top:10px">Keep at least <b>${fmtShortINR(pd.mc.p95DD * 1.5)}</b> free risk buffer so a normal 95th-percentile drawdown never forces you to quit or tilt.</div>
+            </div>
+
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-stopwatch txt-amber"></i> Desk Cutoff Counterfactual</h2><span class="tag win">${pd.bestCutoff ? pd.bestCutoff.label : '—'}</span></div>
+              ${pd.cutoffs.map(c => `<div class="row-item" style="padding:7px 11px;${pd.bestCutoff && c.label === pd.bestCutoff.label ? 'border-color:rgba(var(--win-rgb),.45);background:var(--t-win)' : ''}"><div class="ri-m"><b>${c.label}</b><small>${c.n} trades · ${Math.round(c.wr)}% WR</small></div><b class="tabular ${c.net >= 0 ? 'txt-win' : 'txt-loss'}">${c.n ? fmtINR(c.net, true) : '—'}</b></div>`).join('')}
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2>By Trade # of the Day</h2></div>
+              ${pd.seqStats.map(q => `<div class="row-item" style="padding:8px 11px"><div class="ri-m"><b>${q.label}</b><small>${q.n}t · ${Math.round(q.wr)}% WR · PF ${q.pf.toFixed(2)}</small></div><b class="tabular ${q.net >= 0 ? 'txt-win' : 'txt-loss'}">${q.n ? fmtShortINR(q.net) : '—'}</b></div>`).join('')}
+            </div>
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2>Option Premium Bucket</h2></div>
+              ${pd.premBuckets.map(b => `<div class="row-item" style="padding:8px 11px"><div class="ri-m"><b>${b.label}</b><small>${b.n}t · ${Math.round(b.wr)}% WR</small></div><b class="tabular ${b.net >= 0 ? 'txt-win' : 'txt-loss'}">${b.n ? fmtShortINR(b.net) : '—'}</b></div>`).join('')}
+            </div>
+            <div class="card">
+              <div class="sec-h" style="margin-top:0"><h2>Turnover &amp; Churn Efficiency</h2></div>
+              <div class="row-item"><div class="ri-m"><b>Total Notional Turnover</b><small>Entry × Qty across trades</small></div><b class="tabular">${fmtShortINR(pd.turnover)}</b></div>
+              <div class="row-item"><div class="ri-m"><b>Edge / ₹1,000 Turnover</b><small>Institutional efficiency</small></div><b class="tabular ${pd.retPer1kTurn >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(pd.retPer1kTurn, true)}</b></div>
+              <div class="row-item"><div class="ri-m"><b>Avg Fees / 100 Trades</b><small>${pd.churnDays} high-churn day(s)</small></div><b class="tabular txt-amber">${fmtShortINR(pd.feePer100)}</b></div>
+            </div>
+          </div>
+        `;
+      })()}`;
     drawBarChart('timeChart', slots.map(x => x.label), slots.map(x => round2(x.net)));
     drawBarChart('dowChart', dows.map(x => x.name), dows.map(x => round2(x.net)));
   }
