@@ -208,9 +208,60 @@
     return { gross: round2(gross), net: round2(gross - ch) };
   }
   function isWeekday(iso) { const wd = new Date(iso + 'T00:00:00').getDay(); return wd !== 0 && wd !== 6; }
+  const _MONTH_MAP = { JAN:0, FEB:1, MAR:2, APR:3, MAY:4, JUN:5, JUL:6, AUG:7, SEP:8, OCT:9, NOV:10, DEC:11 };
+  const _NSE_M_CODE = { '1':0,'2':1,'3':2,'4':3,'5':4,'6':5,'7':6,'8':7,'9':8,'O':9,'N':10,'D':11 };
+  function _lastWeekdayOfMonth(year, monthIdx, targetDow) {
+    const last = new Date(year, monthIdx + 1, 0);
+    while (last.getDay() !== targetDow) last.setDate(last.getDate() - 1);
+    return localDay(last);
+  }
+  // Auto-reads exact expiry date embedded in NIFTY / BANKNIFTY / FINNIFTY / SENSEX option symbol names!
+  function parseExpiryFromSymbol(symbol, tradeDate) {
+    const s = String(symbol || '').toUpperCase().replace(/[-_]/g, ' ');
+    if (!s) return null;
+    const refYear = tradeDate && /^\d{4}/.test(tradeDate) ? parseInt(tradeDate.slice(0, 4), 10) : new Date().getFullYear();
+    const expDow = (state && state.settings && Array.isArray(state.settings.expiryDays) && state.settings.expiryDays.length) ? state.settings.expiryDays[0] : 2;
+    const pad2 = n => String(n).padStart(2, '0');
+    // 1. Human format: "30 DEC 2026" or "30DEC26" or "29 Dec 26"
+    let m = s.match(/\b(\d{1,2})\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s*(\d{2,4})\b/);
+    if (m) {
+      const dd = parseInt(m[1], 10), mm = _MONTH_MAP[m[2]], yy = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+      if (dd >= 1 && dd <= 31) return `${yy}-${pad2(mm + 1)}-${pad2(dd)}`;
+    }
+    // 2. Human format without year: "NIFTY 30 DEC 24800 PE"
+    m = s.match(/\b(\d{1,2})\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b/);
+    if (m) {
+      const dd = parseInt(m[1], 10), mm = _MONTH_MAP[m[2]];
+      if (dd >= 1 && dd <= 31) return `${refYear}-${pad2(mm + 1)}-${pad2(dd)}`;
+    }
+    // 3. Numeric YYMMDD (check BEFORE compact 1-char month code!): "NIFTY26122924800PE"
+    m = s.match(/[A-Z]+\s*(\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{4,6}(?:CE|PE)\b/);
+    if (m) {
+      return `${2000 + parseInt(m[1], 10)}-${m[2]}-${m[3]}`;
+    }
+    // 4. Zerodha/NSE compact weekly: "NIFTY26D2924800PE" or "NIFTY2650524800CE" (YY + [1-9OND] + DD + strike + CE/PE)
+    m = s.match(/[A-Z]+\s*(\d{2})([1-9OND])(0[1-9]|[12]\d|3[01])\d{4,6}(?:CE|PE)\b/);
+    if (m) {
+      const yy = 2000 + parseInt(m[1], 10), mm = _NSE_M_CODE[m[2]], dd = parseInt(m[3], 10);
+      if (mm != null && dd >= 1 && dd <= 31) return `${yy}-${pad2(mm + 1)}-${pad2(dd)}`;
+    }
+    // 5. Monthly format: "NIFTY26DEC24800PE" -> resolves to last configured expiry weekday (default Tuesday)
+    m = s.match(/[A-Z]+\s*(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d+(?:CE|PE)\b/);
+    if (m) {
+      const yy = 2000 + parseInt(m[1], 10), mm = _MONTH_MAP[m[2]];
+      return _lastWeekdayOfMonth(yy, mm, expDow);
+    }
+    return null;
+  }
   function isExpiryDay(iso) {
+    // 1. Auto-detect exact expiry from trades recorded on this date (handles holiday-shifted expiries!)
+    const dayTrades = (state && Array.isArray(state.trades)) ? state.trades.filter(t => t.date === iso) : [];
+    if (dayTrades.some(t => parseExpiryFromSymbol(t.symbol, t.date) === iso)) return true;
+    // Also detect if any symbol explicitly names this date as its expiry (even if traded a day before!)
+    if (state && Array.isArray(state.trades) && state.trades.some(t => t.expiryDate === iso)) return true;
+    // 2. Fallback to configured NIFTY expiry weekday (default: Tuesday = 2)
     const d = new Date(iso + 'T00:00:00');
-    const expDays = (state.settings && Array.isArray(state.settings.expiryDays)) ? state.settings.expiryDays : [4]; // Default: Thursday
+    const expDays = (state.settings && Array.isArray(state.settings.expiryDays)) ? state.settings.expiryDays : [2];
     return expDays.includes(d.getDay());
   }
   function countWeekdays(startDate, endDate) {
@@ -252,7 +303,7 @@
 
   /* ===================== Demo State & Storage ===================== */
   function defaultSettings() {
-    return { dailyMaxLoss: 3000, maxTradesPerDay: 3, expiryDays: [4], defaultLotSize: 75 };
+    return { dailyMaxLoss: 3000, maxTradesPerDay: 3, expiryDays: [2], defaultLotSize: 75, niftyTueMigrated: true };
   }
   function ensureStateShape(st) {
     if (!st || typeof st !== 'object') return buildDemoState();
@@ -265,6 +316,12 @@
     st.rewards = Array.isArray(st.rewards) ? st.rewards : DEFAULT_REWARDS.map(r => Object.assign({}, r));
     st.imports = Array.isArray(st.imports) ? st.imports : [];
     st.settings = Object.assign(defaultSettings(), st.settings || {});
+    if (!st.settings.niftyTueMigrated) {
+      if (Array.isArray(st.settings.expiryDays) && st.settings.expiryDays.length === 1 && st.settings.expiryDays[0] === 4) {
+        st.settings.expiryDays = [2];
+      }
+      st.settings.niftyTueMigrated = true;
+    }
     if (st.dailyMaxLoss && !st.settings.dailyMaxLoss) st.settings.dailyMaxLoss = st.dailyMaxLoss;
     return st;
   }
@@ -674,9 +731,14 @@
   }
   // NEW: Expiry-Day vs Non-Expiry-Day Edge
   function calcExpiryEdge(trades) {
+    const isTradeExp = t => {
+      const symExp = t.expiryDate || parseExpiryFromSymbol(t.symbol, t.date);
+      if (symExp) return symExp === t.date;
+      return isExpiryDay(t.date);
+    };
     return {
-      expiry: calcStats(trades.filter(t => isExpiryDay(t.date))),
-      normal: calcStats(trades.filter(t => !isExpiryDay(t.date)))
+      expiry: calcStats(trades.filter(isTradeExp)),
+      normal: calcStats(trades.filter(t => !isTradeExp(t)))
     };
   }
   // NEW: Revenge-Trade (<=10 min after a loss) & Overtrading Detector
@@ -1500,7 +1562,7 @@
           <div class="sec-h" style="margin-top:0"><h2>Expiry vs Normal Days</h2></div>
           <div class="row-item"><div class="ri-m"><b>Expiry Days</b><small>${exp.expiry.n} trades · ${Math.round(exp.expiry.wr)}% WR</small></div><b class="tabular ${exp.expiry.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(exp.expiry.net, true)}</b></div>
           <div class="row-item"><div class="ri-m"><b>Non-Expiry Days</b><small>${exp.normal.n} trades · ${Math.round(exp.normal.wr)}% WR</small></div><b class="tabular ${exp.normal.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(exp.normal.net, true)}</b></div>
-          <div class="txt-dim" style="font-size:.7rem;margin-top:6px">Configure expiry weekday in Settings <i class="fas fa-sliders"></i>.</div>
+          <div class="txt-dim" style="font-size:.7rem;margin-top:6px">Auto-detected from option symbol expiry date (fallback: <b>Tue</b> NIFTY expiry in Settings).</div>
         </div>
         <div class="card">
           <div class="sec-h" style="margin-top:0"><h2>Discipline &amp; Hold Leaks</h2></div>
@@ -1995,7 +2057,7 @@
         return `<tr>
           <td><input type="checkbox" class="row-chk" ${ui.selectedIds[t.id] ? 'checked' : ''} onchange="TK.toggleSelectOne('${t.id}',this.checked)"></td>
           <td class="tabular" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${fmtDate(t.date)}<div class="txt-dim" style="font-size:.66rem">${esc(t.time || '—')}</div></td>
-          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><b>${esc(t.symbol)}</b><div><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}" style="font-size:.6rem;padding:1px 6px">${esc(t.side || 'BUY')} ${esc(t.optType)}</span> ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</div></td>
+          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><b>${esc(t.symbol)}</b><div><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}" style="font-size:.6rem;padding:1px 6px">${esc(t.side || 'BUY')} ${esc(t.optType)}</span>${(function(){var e=t.expiryDate||parseExpiryFromSymbol(t.symbol,t.date);return e?` <span class="tag amber" style="font-size:.58rem;padding:1px 5px">Exp ${e.slice(5)}</span>`:'';})()} ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</div></td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${t.decision ? `<span class="tag ${badDec ? 'loss' : 'win'}">${esc(t.decision)}</span>` : '<span class="tag amber">Tag?</span>'}${t.mistake && t.mistake !== 'None' ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.6rem">${esc(t.mistake)}</span></div>` : ''}</td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="tag ${t.grade === 'A+' ? 'win' : t.grade === 'Impulse' ? 'loss' : ''}">${esc(t.grade || '—')}</span></td>
           <td style="cursor:pointer;max-width:210px;font-size:.73rem;color:var(--dim)" onclick="TK.openTradeModal('${t.id}')">${esc((t.reason || t.notes || '—').slice(0, 70))}</td>
@@ -2312,7 +2374,7 @@
     const data = Object.assign({}, existing || {}, {
       id: editId || ('t_' + Date.now()), date: document.getElementById('tm_date').value || localDay(),
       time, exitTime, holdMins: calcHoldMins(time, exitTime), symbol: sym,
-      optType: detectOptType(sym, document.getElementById('tm_opt').value), side, qty, entry, exit, charges,
+      optType: detectOptType(sym, document.getElementById('tm_opt').value), expiryDate: parseExpiryFromSymbol(sym, document.getElementById('tm_date').value || localDay()) || undefined, side, qty, entry, exit, charges,
       grossPnl: rawPnl !== '' ? round2(pnl + charges) : calc.gross, pnl,
       setup: document.getElementById('tm_setup').value.trim() || 'Discretionary',
       grade: document.getElementById('tm_grade').value, mood: document.getElementById('tm_mood').value,
@@ -2356,7 +2418,7 @@
         <div class="fg"><label>Max Trades / Day</label><input id="st_mt" type="number" value="${s.maxTradesPerDay}"></div>
         <div class="fg"><label>Default Lot Size</label><input id="st_lot" type="number" value="${s.defaultLotSize}"></div>
       </div>
-      <div class="fg"><label>Expiry Day(s) for Analytics</label><div class="chips">${days.map(d => `<label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" class="st_exp" value="${d[0]}" ${(s.expiryDays || [4]).includes(d[0]) ? 'checked' : ''}><span>${d[1]}</span></label>`).join('')}</div></div>
+      <div class="fg"><label>Fallback Expiry Weekday (NIFTY default: Tue — auto-reads from symbol names first!)</label><div class="chips">${days.map(d => `<label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" class="st_exp" value="${d[0]}" ${(s.expiryDays || [2]).includes(d[0]) ? 'checked' : ''}><span>${d[1]}</span></label>`).join('')}</div></div>
       <div class="modal-foot"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn prim" onclick="TK.saveSettings()">Save Settings</button></div>`);
   }
   function openSyncModal(errMsg) {
@@ -2486,7 +2548,7 @@
         dailyMaxLoss: Math.max(100, Number(document.getElementById('st_ml').value) || 3000),
         maxTradesPerDay: Math.max(1, Number(document.getElementById('st_mt').value) || 3),
         defaultLotSize: Math.max(1, Number(document.getElementById('st_lot').value) || 75),
-        expiryDays: exp.length ? exp : [4]
+        expiryDays: exp.length ? exp : [2], niftyTueMigrated: true
       };
       saveState(); closeModal(); toast('Trading settings saved!', 'win'); nav(ui.view);
     },
