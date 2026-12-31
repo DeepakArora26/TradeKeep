@@ -594,3 +594,30 @@ table.tbl tbody tr:hover{background:var(--chip)}
 .cal-pm.bad{color:var(--loss)}
 .cal-pm.neu{color:var(--sky)}
 @media (max-width:720px){.pm-grid,.pm-dir-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Live Risk Signals & Losing Pattern Radar */
+.sig-wrap{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-bottom:16px}
+.sig-head{display:flex;align-items:center;gap:8px;font-size:.82rem;font-weight:800;margin-bottom:8px;flex-wrap:wrap}
+.sig-stack{display:flex;flex-direction:column;gap:7px}
+.sig-item{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:11px;border:1px solid var(--line);background:var(--chip);font-size:.76rem;line-height:1.35}
+.sig-item i{margin-top:2px;flex-shrink:0}
+.sig-item b{display:block;font-size:.8rem;margin-bottom:1px}
+.sig-item span{color:var(--dim);font-size:.72rem}
+.sig-item.stop{background:rgba(var(--loss-rgb),.12);border-color:rgba(var(--loss-rgb),.48)}
+.sig-item.stop i,.sig-item.stop b{color:var(--loss)}
+.sig-item.warn{background:rgba(var(--amber-rgb),.11);border-color:rgba(var(--amber-rgb),.42)}
+.sig-item.warn i,.sig-item.warn b{color:var(--amber)}
+.sig-item.info{background:rgba(var(--sky-rgb),.09);border-color:rgba(var(--sky-rgb),.32)}
+.sig-item.info i{color:var(--sky)}
+.sig-item.ok{background:rgba(var(--win-rgb),.09);border-color:rgba(var(--win-rgb),.32)}
+.sig-item.ok i,.sig-item.ok b{color:var(--win)}
+.sig-stack.compact .sig-item{padding:7px 10px}
+.pat-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+.pat-tile{text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:11px 12px;cursor:pointer;transition:.14s;min-width:0;color:var(--text)}
+.pat-tile:hover{border-color:var(--accent);transform:translateY(-1px)}
+.pat-tile.bad{background:rgba(var(--loss-rgb),.06);border-color:rgba(var(--loss-rgb),.36)}
+.pat-tile span{display:block;font-size:.66rem;text-transform:uppercase;letter-spacing:.03em;color:var(--dim);font-weight:700;margin-bottom:3px}
+.pat-tile b{display:block;font-size:1.05rem;font-weight:800;margin-bottom:2px}
+.pat-tile small{display:block;font-size:.66rem;color:var(--dim)}
+@media (max-width:1100px){.pat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:560px){.pat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

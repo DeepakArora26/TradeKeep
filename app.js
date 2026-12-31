@@ -1382,6 +1382,162 @@
     return { expEve: sum(expEve), expDay: sum(expDay), other: sum(other) };
   }
 
+  /* ===================== LOSING-PATTERN & LIVE DAY SIGNAL ENGINE (v22) ===================== */
+  function detectLossSizeAsymmetry(trades) {
+    const lot = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 75));
+    const wins = (trades || []).filter(t => t.pnl > 0 && Number(t.qty) > 0);
+    const losses = (trades || []).filter(t => t.pnl < 0 && Number(t.qty) > 0);
+    const avgQ = arr => arr.length ? Math.round(arr.reduce((s, t) => s + Number(t.qty), 0) / arr.length) : 0;
+    const avgQtyWin = avgQ(wins);
+    const avgQtyLoss = avgQ(losses);
+    const ratio = (avgQtyWin > 0 && avgQtyLoss > 0) ? round2(avgQtyLoss / avgQtyWin) : 1;
+    const b1 = [], b2 = [], b3 = [];
+    (trades || []).forEach(t => {
+      const lots = (Number(t.qty) || 0) / lot;
+      if (lots <= 1.2) b1.push(t);
+      else if (lots <= 3.2) b2.push(t);
+      else b3.push(t);
+    });
+    const avgT = (trades || []).filter(t => Number(t.avgEntries) > 1);
+    const singleT = (trades || []).filter(t => !(Number(t.avgEntries) > 1));
+    return {
+      lot,
+      avgQtyWin, avgQtyLoss,
+      avgLotsWin: round2(avgQtyWin / lot),
+      avgLotsLoss: round2(avgQtyLoss / lot),
+      ratio,
+      danger: avgQtyWin > 0 && avgQtyLoss > 0 && ratio >= 1.15,
+      buckets: [
+        Object.assign({ label: '≤ 1 Lot' }, calcStats(b1)),
+        Object.assign({ label: '2–3 Lots' }, calcStats(b2)),
+        Object.assign({ label: '4+ Lots' }, calcStats(b3))
+      ],
+      avgDownStats: calcStats(avgT),
+      singleStats: calcStats(singleT)
+    };
+  }
+
+  function detectSidewaysChopDays(trades) {
+    const byDay = groupByDay(trades);
+    const days = [];
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      if (sorted.length < 3) return;
+      let flips = 0;
+      const chain = [];
+      let prevOpt = '';
+      let redCount = 0;
+      const gaps = [];
+      for (let i = 0; i < sorted.length; i++) {
+        const t = sorted[i];
+        if (t.pnl < 0) redCount++;
+        if (['CE', 'PE'].includes(t.optType)) {
+          chain.push(t.optType);
+          if (prevOpt && t.optType !== prevOpt) flips++;
+          prevOpt = t.optType;
+        }
+        if (i > 0) {
+          const pm = parseTimeMins(sorted[i - 1].exitTime || sorted[i - 1].time);
+          const cm = parseTimeMins(t.time);
+          if (pm != null && cm != null && cm >= pm) gaps.push(cm - pm);
+        }
+      }
+      gaps.sort((a, b) => a - b);
+      const medGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+      const wr = Math.round(((sorted.length - redCount) / sorted.length) * 100);
+      const isChop = (flips >= 2 && (d.pnl < 0 || redCount >= 2)) || (sorted.length >= 4 && d.pnl < 0 && wr <= 35 && (medGap == null || medGap <= 25));
+      if (!isChop) return;
+      days.push({
+        date: d.date,
+        trades: sorted.length,
+        flips,
+        wr,
+        redCount,
+        medGap,
+        pnl: d.pnl,
+        charges: round2(sorted.reduce((s, t) => s + (Number(t.charges) || 0), 0)),
+        pattern: chain.slice(0, 6).join('→')
+      });
+    });
+    return {
+      days: days.sort((a, b) => a.pnl - b.pnl),
+      count: days.length,
+      totalPnl: round2(days.reduce((s, x) => s + x.pnl, 0)),
+      totalCharges: round2(days.reduce((s, x) => s + x.charges, 0))
+    };
+  }
+
+  function buildLiveDaySignals(isoArg) {
+    const iso = isoArg || localDay();
+    const isToday = iso === localDay();
+    const signals = [];
+    const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
+    const maxT = (state.settings && state.settings.maxTradesPerDay) || 3;
+    const dayTrades = state.trades.filter(t => t.date === iso).sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+    const dayPnl = round2(dayTrades.reduce((s, t) => s + t.pnl, 0));
+
+    const hist = state.trades.filter(t => t.date !== iso);
+    const basePool = hist.length >= 5 ? hist : state.trades;
+    const sizeAsym = detectLossSizeAsymmetry(basePool);
+    const chopAll = detectSidewaysChopDays(dayTrades);
+    const wlDay = detectWhipsawLoops(dayTrades);
+    const reDay = detectSameSideReentries(dayTrades);
+    const avDay = detectAveraging(dayTrades);
+    const pmsDay = dayTrades.map(t => ({ t, v: validateTradeAgainstPlan(t) })).filter(x => x.v.status === 'against');
+
+    if (dayPnl <= -maxLoss && dayTrades.length) {
+      signals.push({ level: 'stop', ico: 'fa-hand', title: `Daily Max-Loss Hit (${fmtINR(dayPnl)})`, body: `Crossed your -${fmtINR(maxLoss)} limit. Close your broker terminal and review tomorrow.` });
+    }
+    if (wlDay.count > 0 || chopAll.count > 0) {
+      const pat = chopAll.days[0]?.pattern || wlDay.loops[0]?.legs.map(l => l.optType).join('→') || 'CE↔PE';
+      signals.push({ level: 'stop', ico: 'fa-rotate', title: `Sideways Chop / Whipsaw Loop (${pat})`, body: `Market is chopping — switching PE↔CE back-and-forth burned ${fmtINR(dayPnl, true)} across ${dayTrades.length} trades. Stop & wait for a clean breakout.` });
+    }
+
+    if (avDay.count > 0 && avDay.totalActual < 0) {
+      signals.push({ level: 'warn', ico: 'fa-layer-group', title: `Averaging Down on Losing Position (${avDay.count}x)`, body: `Added lots while red (actual ${fmtINR(avDay.totalActual)} vs 1st-entry-only ${fmtINR(avDay.totalNoAvg, true)}). Cut losers instead of adding size.` });
+    }
+    if (reDay.count > 0) {
+      signals.push({ level: 'warn', ico: 'fa-repeat', title: `${reDay.count} Back-to-Back Re-Entr${reDay.count === 1 ? 'y' : 'ies'} (≤5 min)`, body: `Jumped right back into the same option side within 5m${reDay.chasedCount ? ' · chased worse price ' + reDay.chasedCount + 'x' : ''}. Take a 10–15m reset.` });
+    }
+    if (pmsDay.length > 0) {
+      signals.push({ level: 'warn', ico: 'fa-compass', title: `Went Against Morning Plan (${pmsDay.length}x)`, body: pmsDay[0].v.reason + '.' });
+    }
+    const lastTwoRed = dayTrades.length >= 2 && dayTrades[dayTrades.length - 1].pnl < 0 && dayTrades[dayTrades.length - 2].pnl < 0;
+    if (lastTwoRed && dayPnl > -maxLoss) {
+      signals.push({ level: 'warn', ico: 'fa-fire', title: '2 Consecutive Red Trades', body: 'Step away for 15 minutes before taking another entry to break tilt.' });
+    }
+    if (dayTrades.length > maxT) {
+      signals.push({ level: 'warn', ico: 'fa-gauge-high', title: `Overtrading Alert (${dayTrades.length}/${maxT} trades)`, body: 'You passed your daily trade cap — protect your mental capital.' });
+    }
+    const dayRedBig = sizeAsym.avgQtyWin > 0 && dayTrades.some(t => t.pnl < 0 && t.qty >= sizeAsym.avgQtyWin * 1.35);
+    if (dayRedBig) {
+      signals.push({ level: 'warn', ico: 'fa-scale-unbalanced-flip', title: 'Heavy Lots Held on a Losing Trade', body: `Took a losing trade ≥1.35× your typical winning size (${sizeAsym.avgQtyWin} qty). Cap max lots until green.` });
+    }
+
+    if (isToday) {
+      const prevDays = Object.values(groupByDay(hist)).sort((a, b) => b.date.localeCompare(a.date));
+      const yDay = prevDays[0];
+      if (yDay && yDay.pnl < 0) {
+        signals.push({ level: 'info', ico: 'fa-calendar-day', title: `Watchout: Yesterday Was Red (${fmtINR(yDay.pnl)})`, body: 'Avoid revenge sizing at the open — start with half size or 1 clean A+ setup.' });
+      }
+      if (isExpiryDay(iso) && isWeekday(iso)) {
+        signals.push({ level: 'info', ico: 'fa-bolt', title: 'Expiry Day Watchout ⚡', body: 'Fast gamma & theta decay today — avoid averaging down or holding chop past 11:30 AM.' });
+      }
+      if (sizeAsym.danger && !dayRedBig) {
+        signals.push({ level: 'info', ico: 'fa-scale-unbalanced', title: `Habit Watch: Your Losers Average ${sizeAsym.ratio}× Bigger Size`, body: `History shows ${sizeAsym.avgLotsLoss} lots on losers vs ${sizeAsym.avgLotsWin} lots on winners. Stick to fixed lot size today.` });
+      }
+      if (dayTrades.length === 0 && !signals.some(s => s.level === 'stop' || s.level === 'warn')) {
+        signals.push({ level: 'ok', ico: 'fa-shield-halved', title: 'Fresh Session — Risk Guard Active', body: `Max loss -${fmtINR(maxLoss)} · Max ${maxT} trades · Wait 10m after any exit before re-entering.` });
+      }
+    }
+    return signals;
+  }
+
+  function renderSignalList(signals, compact) {
+    if (!signals || !signals.length) return '';
+    return `<div class="sig-stack ${compact ? 'compact' : ''}">${signals.map(s => `<div class="sig-item ${s.level}"><i class="fas ${s.ico}"></i><div><b>${esc(s.title)}</b><span>${esc(s.body)}</span></div></div>`).join('')}</div>`;
+  }
+
   /* ===================== INSTITUTIONAL PROP DESK AUDIT (8 Quantitative Edge Detectors) ===================== */
   function calcPropDeskAudit(trades) {
     const s = calcStats(trades);
@@ -1632,6 +1788,22 @@
     } else if (pd && pd.bestCutoff && pd.bestCutoff.net > s.net + 500) {
       out.push({ ico: 'fa-stopwatch', col: 'amber', title: `Prop Desk Tip: ${pd.bestCutoff.label}`, body: `Closing earlier turns net P&L from ${fmtINR(s.net, true)} → ${fmtINR(pd.bestCutoff.net, true)}!` });
     }
+    const sa = detectLossSizeAsymmetry(trades);
+    if (sa.danger) {
+      out.push({
+        ico: 'fa-scale-unbalanced-flip', col: 'loss',
+        title: `Holding ${sa.ratio}× bigger size on losers`,
+        body: `Avg losing trade: ${sa.avgLotsLoss} lots (${sa.avgQtyLoss} qty) vs winning trade: ${sa.avgLotsWin} lots (${sa.avgQtyWin} qty). Cap max lots!`
+      });
+    }
+    const ch = detectSidewaysChopDays(trades);
+    if (ch.count > 0) {
+      out.push({
+        ico: 'fa-wave-square', col: 'loss',
+        title: `${ch.count} sideways chop-loop day(s) detected`,
+        body: `Burned ${fmtINR(ch.totalPnl)} (+${fmtINR(ch.totalCharges)} fees) flipping PE↔CE / over-trading flat days.`
+      });
+    }
     const re = detectSameSideReentries(trades);
     if (re.count > 0 && (re.stats.net < 0 || re.chasedCount > 0)) {
       out.push({
@@ -1772,7 +1944,7 @@
     const yrPnl = curTarget ? round2(state.trades.filter(t => t.date.startsWith(String(curTarget.year))).reduce((a, b) => a + b.pnl, 0)) : 0;
     const td = curTarget ? yearTradingDays(curTarget.year, curTarget.holidays) : { remaining: 1, total: 245, holidays: 15, upcomingHolidays: 0, exact: false };
     const needPerDay = curTarget && td.remaining > 0 ? Math.max(0, Math.round((curTarget.target - yrPnl) / td.remaining)) : 0;
-    const breaker = checkCircuitBreaker();
+    const daySignals = buildLiveDaySignals(today);
     const plan = state.prePlans[today] || {};
     const insights = buildInsights(filtered);
     const recent = state.trades.slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 6);
@@ -1792,7 +1964,7 @@
 
       ${state.isDemo ? `<div class="breaker warn" style="justify-content:space-between;flex-wrap:wrap"><div style="display:flex;align-items:center;gap:12px"><i class="fas fa-flask txt-amber"></i><div><b>Viewing Demo Data</b><span>These sample trades are only for previewing charts. Click Start Clean to wipe them (and sync cleanly to Google Sheets).</span></div></div><button type="button" class="btn prim sm" onclick="TK.clearAllData()"><i class="fas fa-broom"></i> Start Clean</button></div>` : ''}
 
-      ${breaker ? `<div class="breaker ${breaker.level === 'warn' ? 'warn' : ''}"><i class="fas fa-hand ${breaker.level === 'warn' ? 'txt-amber' : 'txt-loss'}"></i><div><b>${esc(breaker.title)}</b><span>${esc(breaker.body)}</span></div></div>` : ''}
+      ${daySignals.length ? `<div class="sig-wrap"><div class="sig-head"><i class="fas fa-tower-broadcast"></i> Today’s Signals &amp; Risk Alerts <span class="tag">${daySignals.filter(x => x.level === 'stop' || x.level === 'warn').length ? daySignals.filter(x => x.level === 'stop' || x.level === 'warn').length + ' active' : 'Guard active'}</span></div>${renderSignalList(daySignals)}</div>` : ''}
 
       <section class="hero-banner ${todayPnl > 0 ? 'is-win' : todayPnl < 0 ? 'is-loss' : 'is-flat'}">
         <div>
@@ -1989,6 +2161,7 @@
           </div>
         </div>`;
       })()}
+      ${(function(){ var ds = buildLiveDaySignals(iso).filter(x => x.level === 'stop' || x.level === 'warn'); return ds.length ? `<div style="margin-bottom:8px">${renderSignalList(ds, true)}</div>` : ''; })()}
       <div><h3 style="font-size:.82rem;margin-bottom:8px">Trades</h3>
         ${trades.length ? trades.map(t => {
           const pv = validateTradeAgainstPlan(t, plan);
@@ -2032,6 +2205,62 @@
           </div>
         </div>
       </div>
+
+
+      ${(function () {
+        const sa = detectLossSizeAsymmetry(trades);
+        const chop = detectSidewaysChopDays(trades);
+        const av = detectAveraging(trades);
+        const wl = detectWhipsawLoops(trades);
+        const re = detectSameSideReentries(trades);
+        const pms = calcPrePlanStats(trades);
+        const gtr = detectGreenToRed(trades);
+        const todaySigs = buildLiveDaySignals(localDay());
+        const holdBad = s.avgHoldWin != null && s.avgHoldLoss != null && s.avgHoldLoss > s.avgHoldWin * 1.15;
+        return `
+          <div class="sec-h" style="margin-top:4px">
+            <h2><i class="fas fa-triangle-exclamation txt-loss"></i> Losing Pattern Radar &amp; Live Signals <span class="sub">Auto-detected from your trade history</span></h2>
+            <button type="button" class="sec-link" onclick="TK.nav('coach')">Open Full Mistake Coach →</button>
+          </div>
+
+          ${todaySigs.length ? `<div class="card" style="margin-bottom:15px;padding:12px 14px"><div class="sig-head" style="margin-bottom:8px"><i class="fas fa-bolt txt-amber"></i> Today’s Live Signals (${fmtDate(localDay())})</div>${renderSignalList(todaySigs, true)}</div>` : ''}
+
+          <div class="grid-2" style="margin-bottom:15px">
+            <div class="card">
+              <div class="sec-h" style="margin-top:0">
+                <h2><i class="fas fa-scale-unbalanced-flip ${sa.danger ? 'txt-loss' : 'txt-win'}"></i> Lot-Size Asymmetry</h2>
+                <span class="tag ${sa.danger ? 'loss' : 'win'}">${sa.avgQtyWin && sa.avgQtyLoss ? (sa.danger ? sa.ratio + '× BIGGER on losers' : 'Balanced ✓') : 'Need data'}</span>
+              </div>
+              <div class="wf-grid" style="margin-bottom:10px">
+                <div class="wf-box"><span>Avg Win Size</span><b class="txt-win tabular">${sa.avgLotsWin} lots</b><small class="txt-dim">${sa.avgQtyWin} qty</small></div>
+                <div class="wf-box"><span>Avg Loss Size</span><b class="${sa.danger ? 'txt-loss' : 'txt-amber'} tabular">${sa.avgLotsLoss} lots</b><small class="txt-dim">${sa.avgQtyLoss} qty</small></div>
+                <div class="wf-box"><span>Avg-Down Trades</span><b class="${sa.avgDownStats.net < 0 ? 'txt-loss' : 'txt-win'} tabular">${sa.avgDownStats.n ? fmtShortINR(sa.avgDownStats.net) : '0'}</b><small class="txt-dim">${sa.avgDownStats.n} seq(s)</small></div>
+              </div>
+              ${sa.buckets.map(b => `<div class="row-item" style="padding:7px 10px"><div class="ri-m"><b>${b.label}</b><small>${b.n} trade(s) · ${Math.round(b.wr)}% WR</small></div><b class="tabular ${b.net >= 0 ? 'txt-win' : 'txt-loss'}">${b.n ? fmtINR(b.net, true) : '—'}</b></div>`).join('')}
+            </div>
+
+            <div class="card">
+              <div class="sec-h" style="margin-top:0">
+                <h2><i class="fas fa-wave-square ${chop.count ? 'txt-loss' : 'txt-win'}"></i> Sideways / Chop-Loop Days</h2>
+                <span class="tag ${chop.count ? 'loss' : 'win'}">${chop.count ? chop.count + ' day(s) · ' + fmtShortINR(chop.totalPnl) : 'Clean!'}</span>
+              </div>
+              ${chop.count ? `
+                <div class="txt-dim" style="font-size:.73rem;margin-bottom:8px">Days with repeated <b>PE↔CE</b> switching or losing churn instead of waiting. Total fees wasted: <b class="txt-loss">${fmtINR(chop.totalCharges)}</b>.</div>
+                ${chop.days.slice(0, 5).map(d => `<div class="row-item" style="padding:8px 10px;cursor:pointer" onclick="TK.openDayDrawer('${d.date}')"><div class="ri-m"><b>${fmtDate(d.date)} <span class="tag loss" style="font-size:.58rem">${d.flips} flip${d.flips === 1 ? '' : 's'}</span></b><small>${esc(d.pattern || d.trades + ' trades')} · ${d.wr}% WR · ${d.trades}t</small></div><b class="tabular txt-loss">${fmtINR(d.pnl)}</b></div>`).join('')}
+              ` : '<div class="empty" style="padding:20px"><i class="fas fa-circle-check txt-win"></i><h3>No sideways chop loops!</h3><p>You avoided flipping PE↔CE repeatedly on flat days.</p></div>'}
+            </div>
+          </div>
+
+          <div class="pat-grid" style="margin-bottom:16px">
+            <button type="button" class="pat-tile ${av.count && av.totalActual < 0 ? 'bad' : ''}" onclick="TK.nav('coach')"><span>Averaging Down</span><b class="${av.totalActual < 0 ? 'txt-loss' : ''}">${av.count ? fmtShortINR(av.totalActual) : 'Clean'}</b><small>${av.count} seq · avg ${av.avgAddons} add-ons</small></button>
+            <button type="button" class="pat-tile ${wl.count ? 'bad' : ''}" onclick="TK.nav('coach')"><span>CE↔PE Whipsaws</span><b class="${wl.count ? 'txt-loss' : ''}">${wl.count ? fmtShortINR(wl.totalPnl) : 'Clean'}</b><small>${wl.count} loop(s) · save ${fmtShortINR(wl.totalSaved)}</small></button>
+            <button type="button" class="pat-tile ${re.count && re.stats.net < 0 ? 'bad' : ''}" onclick="TK.setJFilter('reentry');TK.nav('journal')"><span>≤5m Re-Entries</span><b class="${re.stats.net < 0 ? 'txt-loss' : ''}">${re.count ? fmtShortINR(re.stats.net) : 'Clean'}</b><small>${re.count} back-to-back</small></button>
+            <button type="button" class="pat-tile ${pms.against.length && pms.againstStats.net < 0 ? 'bad' : ''}" onclick="TK.setJFilter('vsplan');TK.nav('journal')"><span>Against Plan</span><b class="${pms.againstStats.net < 0 ? 'txt-loss' : ''}">${pms.against.length ? fmtShortINR(pms.againstStats.net) : 'Clean'}</b><small>${pms.against.length} trade(s) vs view</small></button>
+            <button type="button" class="pat-tile ${gtr.count ? 'bad' : ''}" onclick="TK.nav('coach')"><span>Profit Givebacks</span><b class="${gtr.count ? 'txt-loss' : ''}">${gtr.count ? '-' + fmtShortINR(gtr.totalGiveback) : 'Clean'}</b><small>${gtr.count} day(s) · ${gtr.turnedRed} red</small></button>
+            <button type="button" class="pat-tile ${holdBad ? 'bad' : ''}" onclick="TK.nav('coach')"><span>Hold Win / Loss</span><b class="${holdBad ? 'txt-loss' : ''}">${s.avgHoldWin != null ? s.avgHoldWin + 'm' : '—'} / ${s.avgHoldLoss != null ? s.avgHoldLoss + 'm' : '—'}</b><small>${holdBad ? 'Holding losers longer!' : 'Healthy hold ratio'}</small></button>
+          </div>
+        `;
+      })()}
 
       <div class="card" style="margin-bottom:15px">
         <div class="sec-h" style="margin-top:0"><h2>CE vs PE × Time-Slot Matrix <span class="sub">Pinpoint your exact sweet spot</span></h2></div>
