@@ -1190,6 +1190,198 @@
   }
 
 
+  /* ===================== RE-ENTRY & BEHAVIORAL TREND DETECTORS (v20) ===================== */
+  function detectSameSideReentries(trades, windowMins) {
+    const winM = Number(windowMins) || 5;
+    const byDay = groupByDay(trades);
+    const events = [];
+    const byId = {};
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1];
+        const cur = sorted[i];
+        // Strictly back-to-back (consecutive) trades, same index, same option type (PE->PE / CE->CE), same side
+        if (!['CE', 'PE'].includes(prev.optType) || !['CE', 'PE'].includes(cur.optType)) continue;
+        if (prev.optType !== cur.optType) continue;
+        const curSide = cur.side || 'BUY';
+        if ((prev.side || 'BUY') !== curSide) continue;
+        const curIdx = detectIndex(cur.symbol);
+        if (detectIndex(prev.symbol) !== curIdx) continue;
+        // Require explicit exit time on previous trade & entry time on next trade so we never guess false positives
+        const prevEnd = parseTimeMins(prev.exitTime);
+        const curStart = parseTimeMins(cur.time);
+        if (prevEnd == null || curStart == null) continue;
+        const gap = curStart - prevEnd;
+        if (gap < 0 || gap > winM) continue;
+        const sameSym = String(prev.symbol || '').trim().toUpperCase() === String(cur.symbol || '').trim().toUpperCase();
+        let chasePts = null;
+        if (sameSym && prev.exit > 0 && cur.entry > 0) {
+          // For BUY: re-entering HIGHER than exit = chased worse (+pts worse)
+          // For SELL: re-entering LOWER than exit = chased worse (+pts worse)
+          chasePts = round2(curSide === 'SELL' ? (prev.exit - cur.entry) : (cur.entry - prev.exit));
+        }
+        const ev = {
+          date: d.date, index: curIdx, optType: cur.optType, side: curSide,
+          prev, cur, gapMins: gap, sameSym, chasePts,
+          afterWin: prev.pnl > 0, afterLoss: prev.pnl < 0,
+          chased: chasePts != null && chasePts > 0.5,
+          extraCharges: round2(Number(cur.charges) || 0)
+        };
+        events.push(ev);
+        byId[cur.id] = ev;
+      }
+    });
+    const curTrades = events.map(e => e.cur);
+    const afterWinEvs = events.filter(e => e.afterWin);
+    const afterLossEvs = events.filter(e => e.afterLoss);
+    const rapidEvs = events.filter(e => e.gapMins != null && e.gapMins <= 2);
+    const chasedEvs = events.filter(e => e.chased);
+    return {
+      events: events.sort((a, b) => a.cur.pnl - b.cur.pnl),
+      byId,
+      count: events.length,
+      stats: calcStats(curTrades),
+      afterWin: Object.assign({ count: afterWinEvs.length }, calcStats(afterWinEvs.map(e => e.cur))),
+      afterLoss: Object.assign({ count: afterLossEvs.length }, calcStats(afterLossEvs.map(e => e.cur))),
+      rapid: Object.assign({ count: rapidEvs.length }, calcStats(rapidEvs.map(e => e.cur))),
+      chasedCount: chasedEvs.length,
+      avgChasePts: chasedEvs.length ? round2(chasedEvs.reduce((s, e) => s + e.chasePts, 0) / chasedEvs.length) : 0,
+      extraCharges: round2(events.reduce((s, e) => s + e.extraCharges, 0)),
+      sameSymCount: events.filter(e => e.sameSym).length
+    };
+  }
+
+  function detectCooldownEdge(trades) {
+    const byDay = groupByDay(trades);
+    const b = { le5: [], m6_15: [], m16_30: [], gt30: [] };
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b2) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b2.time) || 0));
+      for (let i = 1; i < sorted.length; i++) {
+        const pm = parseTimeMins(sorted[i - 1].exitTime || sorted[i - 1].time);
+        const cm = parseTimeMins(sorted[i].time);
+        if (pm == null || cm == null) continue;
+        const g = cm - pm;
+        if (g < 0) continue;
+        if (g <= 5) b.le5.push(sorted[i]);
+        else if (g <= 15) b.m6_15.push(sorted[i]);
+        else if (g <= 30) b.m16_30.push(sorted[i]);
+        else b.gt30.push(sorted[i]);
+      }
+    });
+    const rows = [
+      Object.assign({ id: 'le5', label: '≤ 5 min' }, calcStats(b.le5)),
+      Object.assign({ id: 'm6_15', label: '6–15 min' }, calcStats(b.m6_15)),
+      Object.assign({ id: 'm16_30', label: '16–30 min' }, calcStats(b.m16_30)),
+      Object.assign({ id: 'gt30', label: '> 30 min' }, calcStats(b.gt30))
+    ];
+    const withData = rows.filter(r => r.n >= 2);
+    const best = withData.length ? withData.slice().sort((a, x) => (x.net / x.n) - (a.net / a.n))[0] : null;
+    const worst = withData.length ? withData.slice().sort((a, x) => (a.net / a.n) - (x.net / x.n))[0] : null;
+    return { rows, best, worst, total: rows.reduce((s, r) => s + r.n, 0) };
+  }
+
+  function detectAfterWinBehavior(trades) {
+    const wins = trades.filter(t => t.pnl > 0);
+    const avgWin = wins.length ? wins.reduce((s, t) => s + t.pnl, 0) / wins.length : 0;
+    const byDay = groupByDay(trades);
+    const after1Win = [], after2Win = [], afterBigWin = [], upsized = [];
+    Object.values(byDay).forEach(d => {
+      const sorted = d.trades.slice().sort((a, b) => (parseTimeMins(a.time) || 0) - (parseTimeMins(b.time) || 0));
+      let streak = 0;
+      for (let i = 0; i < sorted.length; i++) {
+        const cur = sorted[i];
+        if (i > 0) {
+          const prev = sorted[i - 1];
+          if (streak >= 1) after1Win.push(cur);
+          if (streak >= 2) after2Win.push(cur);
+          if (avgWin > 0 && prev.pnl >= avgWin * 1.5) afterBigWin.push(cur);
+          if (prev.pnl > 0 && prev.qty > 0 && cur.qty >= prev.qty * 1.25) upsized.push(cur);
+        }
+        if (cur.pnl > 0) streak++; else streak = 0;
+      }
+    });
+    return {
+      after1Win: calcStats(after1Win),
+      after2Win: calcStats(after2Win),
+      afterBigWin: calcStats(afterBigWin),
+      upsized: calcStats(upsized),
+      avgWin: round2(avgWin)
+    };
+  }
+
+  function detectPrevDayHangover(trades) {
+    const days = Object.values(groupByDay(trades)).sort((a, b) => a.date.localeCompare(b.date));
+    const afterGreen = [], afterRed = [], afterBigLoss = [];
+    let greenCnt = 0, redCnt = 0, bigLossCnt = 0;
+    for (let i = 1; i < days.length; i++) {
+      const prev = days[i - 1], cur = days[i];
+      if (prev.pnl > 0) { afterGreen.push(cur); greenCnt += cur.trades.length; }
+      else if (prev.pnl < 0) {
+        afterRed.push(cur); redCnt += cur.trades.length;
+        if (prev.pnl <= -2500) { afterBigLoss.push(cur); bigLossCnt += cur.trades.length; }
+      }
+    }
+    const summarize = (arr, trCnt) => ({
+      days: arr.length,
+      net: round2(arr.reduce((s, d) => s + d.pnl, 0)),
+      avgDay: arr.length ? round2(arr.reduce((s, d) => s + d.pnl, 0) / arr.length) : 0,
+      greenPct: arr.length ? Math.round((arr.filter(d => d.pnl > 0).length / arr.length) * 100) : 0,
+      avgTrades: arr.length ? round2(trCnt / arr.length) : 0
+    });
+    return {
+      afterGreen: summarize(afterGreen, greenCnt),
+      afterRed: summarize(afterRed, redCnt),
+      afterBigLoss: summarize(afterBigLoss, bigLossCnt)
+    };
+  }
+
+  function detectSessionReversal(trades) {
+    const cutoff = 11 * 60 + 30; // 11:30 AM split
+    const byDay = groupByDay(trades);
+    const amGreen = [], amRed = [];
+    let givebackDays = 0, comebackDays = 0;
+    Object.values(byDay).forEach(d => {
+      let am = 0, pm = 0, hasAm = false, hasPm = false;
+      d.trades.forEach(t => {
+        const m = parseTimeMins(t.time);
+        if (m == null) return;
+        if (m < cutoff) { am += t.pnl; hasAm = true; }
+        else { pm += t.pnl; hasPm = true; }
+      });
+      if (!hasAm || !hasPm) return;
+      if (am > 0) { amGreen.push(round2(pm)); if (pm < 0) givebackDays++; }
+      else if (am < 0) { amRed.push(round2(pm)); if (pm > 0) comebackDays++; }
+    });
+    const avg = arr => arr.length ? round2(arr.reduce((a, b) => a + b, 0) / arr.length) : 0;
+    return {
+      amGreen: { days: amGreen.length, pmNet: round2(amGreen.reduce((a, b) => a + b, 0)), pmAvg: avg(amGreen), givebackDays },
+      amRed: { days: amRed.length, pmNet: round2(amRed.reduce((a, b) => a + b, 0)), pmAvg: avg(amRed), comebackDays }
+    };
+  }
+
+  function detectWeeklyCycle(trades) {
+    const byDay = groupByDay(trades);
+    const expDay = [], expEve = [], other = [];
+    Object.values(byDay).forEach(d => {
+      const dt = new Date(d.date + 'T00:00:00');
+      const nxt = new Date(dt); nxt.setDate(nxt.getDate() + 1);
+      // Skip weekend to find next trading day
+      while (nxt.getDay() === 0 || nxt.getDay() === 6) nxt.setDate(nxt.getDate() + 1);
+      const nextIso = localDay(nxt);
+      if (isExpiryDay(d.date)) expDay.push(d);
+      else if (isExpiryDay(nextIso)) expEve.push(d);
+      else other.push(d);
+    });
+    const sum = arr => ({
+      days: arr.length,
+      net: round2(arr.reduce((s, d) => s + d.pnl, 0)),
+      avgDay: arr.length ? round2(arr.reduce((s, d) => s + d.pnl, 0) / arr.length) : 0,
+      greenPct: arr.length ? Math.round((arr.filter(d => d.pnl > 0).length / arr.length) * 100) : 0
+    });
+    return { expEve: sum(expEve), expDay: sum(expDay), other: sum(other) };
+  }
+
   /* ===================== INSTITUTIONAL PROP DESK AUDIT (8 Quantitative Edge Detectors) ===================== */
   function calcPropDeskAudit(trades) {
     const s = calcStats(trades);
@@ -1439,6 +1631,22 @@
       out.push({ ico: 'fa-dice', col: 'loss', title: 'Lottery-dependency warning', body: `Top 2 trades made ${fmtINR(pd.top2Sum, true)}; without them net is ${fmtINR(pd.exTop2Pnl, true)}.` });
     } else if (pd && pd.bestCutoff && pd.bestCutoff.net > s.net + 500) {
       out.push({ ico: 'fa-stopwatch', col: 'amber', title: `Prop Desk Tip: ${pd.bestCutoff.label}`, body: `Closing earlier turns net P&L from ${fmtINR(s.net, true)} → ${fmtINR(pd.bestCutoff.net, true)}!` });
+    }
+    const re = detectSameSideReentries(trades);
+    if (re.count > 0 && (re.stats.net < 0 || re.chasedCount > 0)) {
+      out.push({
+        ico: 'fa-repeat', col: re.stats.net < 0 ? 'loss' : 'amber',
+        title: `${re.count} back-to-back re-entr${re.count === 1 ? 'y' : 'ies'} (≤5m · PE→PE / CE→CE)`,
+        body: `Net ${fmtINR(re.stats.net, true)} · ${re.afterWin.count} after win, ${re.afterLoss.count} after loss${re.chasedCount ? ` · chased worse ${re.chasedCount}x (avg ${re.avgChasePts}p)` : ''}.`
+      });
+    }
+    const cd = detectCooldownEdge(trades);
+    if (cd.best && cd.worst && cd.best.id !== cd.worst.id && (cd.worst.net / cd.worst.n) < 0) {
+      out.push({
+        ico: 'fa-hourglass-start', col: 'amber',
+        title: `Best cooldown gap: ${cd.best.label} between trades`,
+        body: `${cd.best.label}: ${fmtINR(cd.best.net / cd.best.n, true)}/trade vs ${cd.worst.label}: ${fmtINR(cd.worst.net / cd.worst.n, true)}/trade.`
+      });
     }
     const pms = calcPrePlanStats(trades);
     if (pms.against.length > 0) {
@@ -2299,16 +2507,19 @@
   /* ===================== 8. TRADEBOOK + RESTORE JSON ===================== */
   function renderJournal(root) {
     const q = (ui.jQuery || ui.search || '').trim().toLowerCase();
+    const _reMap = detectSameSideReentries(state.trades).byId;
     let list = state.trades.slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
     if (ui.jFilter === 'win') list = list.filter(t => t.pnl > 0);
     else if (ui.jFilter === 'loss') list = list.filter(t => t.pnl < 0);
     else if (ui.jFilter === 'review') list = list.filter(isUnreviewed);
     else if (ui.jFilter === 'impulsive') list = list.filter(t => ['Impulsive', 'FOMO', 'Revenge', 'Boredom'].includes(t.decision) || (t.mistake && t.mistake !== 'None'));
     else if (ui.jFilter === 'vsplan') list = list.filter(t => validateTradeAgainstPlan(t).status === 'against');
+    else if (ui.jFilter === 'reentry') list = list.filter(t => !!_reMap[t.id]);
     else if (['CE', 'PE', 'SELL'].includes(ui.jFilter)) list = list.filter(t => ui.jFilter === 'SELL' ? t.side === 'SELL' : t.optType === ui.jFilter);
     if (q) list = list.filter(t => [t.symbol, t.setup, t.grade, t.mood, t.decision, t.mistake, t.reason, t.notes, t.optType, t.side, t.date, t.source].join(' ').toLowerCase().includes(q));
     const selIds = Object.keys(ui.selectedIds).filter(id => ui.selectedIds[id]);
     const unrevN = state.trades.filter(isUnreviewed).length;
+    const reEntryN = Object.keys(_reMap).length;
     const vsPlanN = state.trades.filter(t => validateTradeAgainstPlan(t).status === 'against').length;
     root.innerHTML = `
       <div class="ph"><div><h1>Tradebook Journal</h1><p>${list.length} of ${state.trades.length} trades shown · Check boxes to bulk-edit decisions/mistakes, or click any row.</p></div>
@@ -2337,7 +2548,7 @@
         </div>
       </div>` : ''}
       <div class="card" style="margin-bottom:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px">
-        <div class="chips">${[['all', 'All'], ['review', `Needs Review (${unrevN})`], ['impulsive', 'Impulsive / Mistakes'], ['vsplan', `Vs Plan (${vsPlanN})`], ['win', 'Winners'], ['loss', 'Losers'], ['CE', 'CE'], ['PE', 'PE'], ['SELL', 'Short']].map(f => `<button type="button" class="chip ${ui.jFilter === f[0] ? 'active' : ''}" onclick="TK.setJFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
+        <div class="chips">${[['all', 'All'], ['review', `Needs Review (${unrevN})`], ['impulsive', 'Impulsive / Mistakes'], ['vsplan', `Vs Plan (${vsPlanN})`], ['reentry', `Re-Entry (${reEntryN})`], ['win', 'Winners'], ['loss', 'Losers'], ['CE', 'CE'], ['PE', 'PE'], ['SELL', 'Short']].map(f => `<button type="button" class="chip ${ui.jFilter === f[0] ? 'active' : ''}" onclick="TK.setJFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
         <input id="jSearchInp" type="search" value="${esc(ui.jQuery)}" placeholder="Filter symbol, mistake, reason…" oninput="TK.setJQuery(this.value)" style="margin-left:auto;min-width:200px;padding:7px 12px;border-radius:999px;border:1px solid var(--line-s);background:var(--surface-2);font-size:.8rem;outline:none">
       </div>
       <div class="card" style="padding:10px 14px">${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:28px"><input type="checkbox" class="row-chk" ${list.length && list.every(t => ui.selectedIds[t.id]) ? 'checked' : ''} onchange="TK.toggleSelectAll(this.checked)"></th><th>Date</th><th>Symbol</th><th>Decision / Mistake</th><th>Grade</th><th>Reason / Note</th><th style="text-align:right">Net P&amp;L</th></tr></thead><tbody>${list.map(t => {
@@ -2346,7 +2557,7 @@
           <td><input type="checkbox" class="row-chk" ${ui.selectedIds[t.id] ? 'checked' : ''} onchange="TK.toggleSelectOne('${t.id}',this.checked)"></td>
           <td class="tabular" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${fmtDate(t.date)}<div class="txt-dim" style="font-size:.66rem">${esc(t.time || '—')}</div></td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><b>${esc(t.symbol)}</b><div><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}" style="font-size:.6rem;padding:1px 6px">${esc(t.side || 'BUY')} ${esc(t.optType)}</span>${(function(){var e=t.expiryDate||parseExpiryFromSymbol(t.symbol,t.date);return e?` <span class="tag amber" style="font-size:.58rem;padding:1px 5px">Exp ${e.slice(5)}</span>`:'';})()} ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</div></td>
-          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${t.decision ? `<span class="tag ${badDec ? 'loss' : 'win'}">${esc(t.decision)}</span>` : '<span class="tag amber">Tag?</span>'}${t.mistake && t.mistake !== 'None' ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.6rem">${esc(t.mistake)}</span></div>` : ''}${Array.isArray(t.rulesBroken) && t.rulesBroken.length ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.59rem" title="${esc(t.rulesBroken.map(rid => (state.rules.find(r => r.id === rid) || {}).title || rid).join(', '))}"><i class="fas fa-ban"></i> ${t.rulesBroken.length} rule${t.rulesBroken.length > 1 ? 's' : ''} broke</span></div>` : ''}${(function(){var pv=validateTradeAgainstPlan(t);return pv.status==='against'?`<div style="margin-top:3px"><span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}"><i class="fas fa-compass"></i> Vs Plan</span></div>`:pv.status==='aligned'?`<div style="margin-top:3px"><span class="tag win" style="font-size:.58rem" title="${esc(pv.reason)}"><i class="fas fa-compass"></i> Plan ✓</span></div>`:'';})()}</td>
+          <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${t.decision ? `<span class="tag ${badDec ? 'loss' : 'win'}">${esc(t.decision)}</span>` : '<span class="tag amber">Tag?</span>'}${t.mistake && t.mistake !== 'None' ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.6rem">${esc(t.mistake)}</span></div>` : ''}${Array.isArray(t.rulesBroken) && t.rulesBroken.length ? `<div style="margin-top:3px"><span class="tag loss" style="font-size:.59rem" title="${esc(t.rulesBroken.map(rid => (state.rules.find(r => r.id === rid) || {}).title || rid).join(', '))}"><i class="fas fa-ban"></i> ${t.rulesBroken.length} rule${t.rulesBroken.length > 1 ? 's' : ''} broke</span></div>` : ''}${(function(){var pv=validateTradeAgainstPlan(t);return pv.status==='against'?`<div style="margin-top:3px"><span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}"><i class="fas fa-compass"></i> Vs Plan</span></div>`:pv.status==='aligned'?`<div style="margin-top:3px"><span class="tag win" style="font-size:.58rem" title="${esc(pv.reason)}"><i class="fas fa-compass"></i> Plan ✓</span></div>`:'';})()}${(function(){var rv=_reMap[t.id];if(!rv)return '';var msg=`Re-entered ${rv.optType} ${rv.gapMins!=null?rv.gapMins+'m':'soon'} after ${rv.afterWin?'WIN':'LOSS'}${rv.chased?' · chased '+rv.chasePts+'p worse':''}`;return `<div style="margin-top:3px"><span class="tag ${t.pnl<0||rv.chased?'loss':'amber'}" style="font-size:.58rem" title="${esc(msg)}"><i class="fas fa-repeat"></i> Re-entry${rv.gapMins!=null?' '+rv.gapMins+'m':''}</span></div>`;})()}</td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="tag ${t.grade === 'A+' ? 'win' : t.grade === 'Impulse' ? 'loss' : ''}">${esc(t.grade || '—')}</span></td>
           <td style="cursor:pointer;max-width:210px;font-size:.73rem;color:var(--dim)" onclick="TK.openTradeModal('${t.id}')">${esc((t.reason || t.notes || '—').slice(0, 70))}</td>
           <td style="text-align:right;font-weight:800;cursor:pointer" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}" onclick="TK.openTradeModal('${t.id}')">${fmtINR(t.pnl, true)}</td>
@@ -2434,6 +2645,10 @@
       levers.push({ cls: 'loss', title: '1. Eliminate Revenge Trades', desc: `You took ${leak.revengeCount} trade(s) within 10 min of a loss. Take a forced 15-min break after red trades.`, gain: `+${fmtINR(Math.abs(leak.revengePnl))} saved` });
     } else {
       levers.push({ cls: 'win', title: '1. Tag Your Mistakes', desc: 'Label trades inside Sheet Review or Tradebook so TradeKeep can quantify exact rupee leaks.', gain: `${unrev} untagged` });
+    }
+    const _reTop = detectSameSideReentries(trades);
+    if (_reTop.count >= 2 && _reTop.stats.net < 0) {
+      levers.push({ cls: 'loss', title: 'Wait 10+ Min Before Re-Entering', desc: `You exited and re-entered the same option side (PE→PE / CE→CE) ${_reTop.count}x back-to-back within 5 min${_reTop.chasedCount ? ', chasing worse prices ' + _reTop.chasedCount + 'x' : ''}. Force a 10–15 min wait.`, gain: `+${fmtINR(Math.abs(_reTop.stats.net))} saved` });
     }
     if (worstSlot && worstSlot.net < 0) {
       levers.push({ cls: 'loss', title: `2. Skip ${worstSlot.label} (${worstSlot.desc})`, desc: `Only ${Math.round(worstSlot.wr)}% win rate here across ${worstSlot.n} trades. Lock broker during this window.`, gain: `+${fmtINR(Math.abs(worstSlot.net))} saved` });
@@ -2564,11 +2779,92 @@
               ${obs.count ? obs.list.slice(0, 4).map(o => `<div class="row-item"><div class="ri-m"><b>${esc(o.symbol)}</b><small>${fmtDate(o.date)} · ${o.n} re-entries · ${Math.round(o.wr)}% WR</small></div><b class="tabular ${o.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(o.net, true)}</b></div>`).join('') : '<div class="empty" style="padding:18px"><i class="fas fa-circle-check txt-win"></i><p>No 3+ same-contract loops detected.</p></div>'}
             </div>
           </div>
+          ${(function () {
+            const re = detectSameSideReentries(trades);
+            const cd = detectCooldownEdge(trades);
+            const aw = detectAfterWinBehavior(trades);
+            const hg = detectPrevDayHangover(trades);
+            const sr = detectSessionReversal(trades);
+            const wc = detectWeeklyCycle(trades);
+            const maxCdWr = Math.max(100, ...cd.rows.map(r => r.wr || 0));
+            return `
+              <div class="card" style="margin-bottom:16px">
+                <div class="sec-h" style="margin-top:0">
+                  <h2><i class="fas fa-repeat txt-amber"></i> Quick Same-Side Re-Entry Analyzer <span class="sub">Back-to-back PE → PE / CE → CE within 5 min</span></h2>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <span class="tag ${re.count ? (re.stats.net >= 0 ? 'win' : 'loss') : ''}">${re.count} re-entr${re.count === 1 ? 'y' : 'ies'}</span>
+                    ${re.count ? `<button type="button" class="btn sm" onclick="TK.setJFilter('reentry');TK.nav('journal')">View All</button>` : ''}
+                  </div>
+                </div>
+                ${re.count ? `
+                  <div class="wf-grid" style="margin-bottom:12px">
+                    <div class="wf-box"><span>All Re-Entries (${re.count})</span><b class="${re.stats.net >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(re.stats.net, true)}</b><small class="txt-dim">${Math.round(re.stats.wr)}% WR · ₹${Math.round(re.extraCharges)} fees</small></div>
+                    <div class="wf-box"><span>After a WIN (${re.afterWin.count})</span><b class="${re.afterWin.net >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(re.afterWin.net, true)}</b><small class="txt-dim">${Math.round(re.afterWin.wr)}% WR</small></div>
+                    <div class="wf-box"><span>After a LOSS (${re.afterLoss.count})</span><b class="${re.afterLoss.net >= 0 ? 'txt-win' : 'txt-loss'} tabular">${fmtINR(re.afterLoss.net, true)}</b><small class="txt-dim">${Math.round(re.afterLoss.wr)}% WR</small></div>
+                  </div>
+                  <div class="txt-dim" style="font-size:.74rem;margin-bottom:10px">
+                    Same exact contract: <b>${re.sameSymCount}</b> · Instant (≤2 min): <b>${re.rapid.count}</b> (${fmtINR(re.rapid.net, true)}) · Chased worse entry price: <b class="${re.chasedCount ? 'txt-loss' : ''}">${re.chasedCount}x${re.chasedCount ? ' (avg ' + re.avgChasePts + ' pts worse)' : ''}</b>.
+                  </div>
+                  ${re.events.slice(0, 5).map(ev => `
+                    <div class="ins-item" style="margin-bottom:8px;flex-direction:column;gap:5px;border-color:${ev.cur.pnl < 0 || ev.chased ? 'rgba(var(--loss-rgb),.32)' : 'var(--line)'};cursor:pointer" onclick="TK.openTradeModal('${ev.cur.id}')">
+                      <div style="display:flex;justify-content:space-between;width:100%;gap:8px;flex-wrap:wrap">
+                        <b>${esc(ev.index)} ${ev.optType} · ${fmtDate(ev.date)} ${ev.gapMins != null ? `<span class="tag amber">${ev.gapMins}m gap</span>` : ''} ${ev.sameSym ? '<span class="tag">Same strike</span>' : ''} ${ev.chased ? `<span class="tag loss">Chased +${ev.chasePts}p</span>` : ''}</b>
+                        <b class="tabular ${ev.cur.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(ev.cur.pnl, true)}</b>
+                      </div>
+                      <div class="loop-chain">
+                        <span class="loop-leg ${ev.prev.pnl >= 0 ? 'grn' : 'red'}">Exit ${ev.prev.optType} ${fmtShortINR(ev.prev.pnl)}${ev.prev.exit ? ' @ ₹' + ev.prev.exit : ''}</span>
+                        <span class="loop-arr">→ ${ev.gapMins != null ? ev.gapMins + 'm' : 'soon'} →</span>
+                        <span class="loop-leg ${ev.cur.pnl >= 0 ? 'grn' : 'red'}">Re-enter ${ev.cur.optType} ${fmtShortINR(ev.cur.pnl)}${ev.cur.entry ? ' @ ₹' + ev.cur.entry : ''}</span>
+                      </div>
+                    </div>`).join('')}
+                ` : '<div class="empty" style="padding:18px"><i class="fas fa-circle-check txt-win"></i><h3>No quick PE→PE / CE→CE re-entries!</h3><p>No back-to-back same-side re-entries within 5 minutes of exit.</p></div>'}
+              </div>
+
+              <div class="grid-2" style="margin-bottom:16px">
+                <div class="card">
+                  <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-hourglass-start txt-sky"></i> Cooldown Gap Sweet Spot</h2>${cd.best ? `<span class="tag win">Best: ${esc(cd.best.label)}</span>` : ''}</div>
+                  ${cd.total ? cd.rows.map(r => `<div class="decay-row"><span class="decay-lbl" style="width:74px">${esc(r.label)}</span><div class="decay-track"><i style="width:${r.n ? Math.round((r.wr / maxCdWr) * 100) : 0}%;background:${r.net >= 0 ? 'var(--win)' : 'var(--loss)'}"></i></div><span class="decay-val ${r.net >= 0 ? 'txt-win' : 'txt-loss'}" style="width:128px">${r.n ? Math.round(r.wr) + '% · ' + fmtShortINR(r.net) + ' (' + r.n + ')' : '—'}</span></div>`).join('') + `<div class="txt-dim" style="font-size:.72rem;margin-top:8px">${cd.best && cd.worst && cd.best.id !== cd.worst.id ? `Avg/trade in <b>${esc(cd.best.label)}</b>: <b class="txt-win">${fmtINR(cd.best.net / cd.best.n, true)}</b> vs <b>${esc(cd.worst.label)}</b>: <b class="${cd.worst.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(cd.worst.net / cd.worst.n, true)}</b>.` : 'More multi-trade days will reveal your optimal pause timer.'}</div>` : '<div class="empty" style="padding:18px"><p>Need trades with entry &amp; exit times to calculate pause gaps.</p></div>'}
+                </div>
+
+                <div class="card">
+                  <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-champagne-glasses txt-amber"></i> Post-Win Euphoria Check</h2><span class="tag">Avg win ${fmtShortINR(aw.avgWin)}</span></div>
+                  <div class="row-item"><div class="ri-m"><b>Next Trade After 1 Win</b><small>${aw.after1Win.n} trade(s) · ${Math.round(aw.after1Win.wr)}% WR</small></div><b class="tabular ${aw.after1Win.net >= 0 ? 'txt-win' : 'txt-loss'}">${aw.after1Win.n ? fmtINR(aw.after1Win.net, true) : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>After 2+ Wins in a Row</b><small>${aw.after2Win.n} trade(s) · ${Math.round(aw.after2Win.wr)}% WR</small></div><b class="tabular ${aw.after2Win.net >= 0 ? 'txt-win' : 'txt-loss'}">${aw.after2Win.n ? fmtINR(aw.after2Win.net, true) : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>After Big Win (≥1.5× avg)</b><small>${aw.afterBigWin.n} trade(s) · ${Math.round(aw.afterBigWin.wr)}% WR</small></div><b class="tabular ${aw.afterBigWin.net >= 0 ? 'txt-win' : 'txt-loss'}">${aw.afterBigWin.n ? fmtINR(aw.afterBigWin.net, true) : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>Post-Win Upsizing (≥1.25× Qty)</b><small>${aw.upsized.n} trade(s) · ${Math.round(aw.upsized.wr)}% WR</small></div><b class="tabular ${aw.upsized.net >= 0 ? 'txt-win' : 'txt-loss'}">${aw.upsized.n ? fmtINR(aw.upsized.net, true) : 'Clean!'}</b></div>
+                </div>
+              </div>
+
+              <div class="grid-3" style="margin-bottom:16px">
+                <div class="card">
+                  <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-calendar-day txt-loss"></i> Previous-Day Hangover</h2></div>
+                  <div class="row-item"><div class="ri-m"><b>After Green Day</b><small>${hg.afterGreen.days}d · ${hg.afterGreen.greenPct}% green · ${hg.afterGreen.avgTrades} tr/d</small></div><b class="tabular ${hg.afterGreen.avgDay >= 0 ? 'txt-win' : 'txt-loss'}">${hg.afterGreen.days ? fmtINR(hg.afterGreen.avgDay, true) + '/d' : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>After Red Day</b><small>${hg.afterRed.days}d · ${hg.afterRed.greenPct}% green · ${hg.afterRed.avgTrades} tr/d</small></div><b class="tabular ${hg.afterRed.avgDay >= 0 ? 'txt-win' : 'txt-loss'}">${hg.afterRed.days ? fmtINR(hg.afterRed.avgDay, true) + '/d' : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>After Big Loss (≤-₹2.5k)</b><small>${hg.afterBigLoss.days}d · ${hg.afterBigLoss.greenPct}% green · ${hg.afterBigLoss.avgTrades} tr/d</small></div><b class="tabular ${hg.afterBigLoss.avgDay >= 0 ? 'txt-win' : 'txt-loss'}">${hg.afterBigLoss.days ? fmtINR(hg.afterBigLoss.avgDay, true) + '/d' : '—'}</b></div>
+                </div>
+
+                <div class="card">
+                  <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-sun txt-amber"></i> 11:30 AM Session Split</h2></div>
+                  <div class="row-item"><div class="ri-m"><b>AM Green → PM Result</b><small>${sr.amGreen.days}d · ${sr.amGreen.givebackDays} PM giveback(s)</small></div><b class="tabular ${sr.amGreen.pmAvg >= 0 ? 'txt-win' : 'txt-loss'}">${sr.amGreen.days ? fmtINR(sr.amGreen.pmAvg, true) + '/d' : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>AM Red → PM Result</b><small>${sr.amRed.days}d · ${sr.amRed.comebackDays} PM comeback(s)</small></div><b class="tabular ${sr.amRed.pmAvg >= 0 ? 'txt-win' : 'txt-loss'}">${sr.amRed.days ? fmtINR(sr.amRed.pmAvg, true) + '/d' : '—'}</b></div>
+                  <div class="txt-dim" style="font-size:.7rem;margin-top:6px">Shows whether trading after 11:30 AM adds profit or hands morning gains back.</div>
+                </div>
+
+                <div class="card">
+                  <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-bolt txt-sky"></i> Expiry Cycle Edge</h2></div>
+                  <div class="row-item"><div class="ri-m"><b>Day Before Expiry</b><small>${wc.expEve.days}d · ${wc.expEve.greenPct}% green</small></div><b class="tabular ${wc.expEve.avgDay >= 0 ? 'txt-win' : 'txt-loss'}">${wc.expEve.days ? fmtINR(wc.expEve.avgDay, true) + '/d' : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>Expiry Day ⚡</b><small>${wc.expDay.days}d · ${wc.expDay.greenPct}% green</small></div><b class="tabular ${wc.expDay.avgDay >= 0 ? 'txt-win' : 'txt-loss'}">${wc.expDay.days ? fmtINR(wc.expDay.avgDay, true) + '/d' : '—'}</b></div>
+                  <div class="row-item"><div class="ri-m"><b>Other Weekdays</b><small>${wc.other.days}d · ${wc.other.greenPct}% green</small></div><b class="tabular ${wc.other.avgDay >= 0 ? 'txt-win' : 'txt-loss'}">${wc.other.days ? fmtINR(wc.other.avgDay, true) + '/d' : '—'}</b></div>
+                </div>
+              </div>
+            `;
+          })()}
+
         `;
       })()}
 
       <div class="sec-h" style="margin-top:4px"><h2>Top 3 Levers to Hit Your Target</h2></div>
-      <div class="lever-grid">${levers.map(l => `<div class="lever-card ${l.cls}"><b>${esc(l.title)}</b><p>${esc(l.desc)}</p><div class="lever-gain ${l.cls === 'loss' ? 'txt-loss' : 'txt-win'}">${esc(l.gain)}</div></div>`).join('')}</div>
+      <div class="lever-grid">${levers.slice(0, 3).map(l => `<div class="lever-card ${l.cls}"><b>${esc(l.title)}</b><p>${esc(l.desc)}</p><div class="lever-gain ${l.cls === 'loss' ? 'txt-loss' : 'txt-win'}">${esc(l.gain)}</div></div>`).join('')}</div>
 
       <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
