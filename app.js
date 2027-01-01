@@ -2497,7 +2497,7 @@
     return { headline, tone, timeLabel: curSlotStr, notes, avoids, triggers, bestMove };
   }
 
-  function buildOptionsConfluence(mp, hist) {
+  function buildOptionsConfluence(mp, hist, mvOverride) {
     const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {}, tech = mp && mp.technicals, piv = mp && mp.pivots;
     const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
     const d15 = (oc && prev) ? round2(oc.pcrOi - prev.pcrOi) : null;
@@ -2544,7 +2544,7 @@
         add('Futures Buildup', fb, fv, `OI Δ ${fmtOI(oc.metaFuture.oiChg)} · ${oc.metaFuture.change >= 0 ? '+' : ''}${oc.metaFuture.change}p`);
       }
     }
-    const mvCache = loadMvCache((mp && mp.underlying) || 'NIFTY');
+    const mvCache = (arguments.length >= 3) ? mvOverride : loadMvCache((mp && mp.underlying) || 'NIFTY');
     if (mvCache && mvCache.volumeFlow && mvCache.volumeFlow.available) {
       const vf = mvCache.volumeFlow;
       const vv = (vf.signal === 'BUY_SIGNAL' || vf.signal === 'ABSORPTION') ? 'CE' : (vf.signal === 'SELL_SIGNAL' || vf.signal === 'DISTRIBUTION') ? 'PE' : 'WAIT';
@@ -2930,11 +2930,13 @@
   }
 
   /* ===================== BLOOMBERG ANALYST CALL TICKET ===================== */
-  function buildAnalystCallTicket(mp, hist) {
+  function buildAnalystCallTicket(mp, hist, mvOverride, hwFlipsOverride) {
     const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {}, tech = mp && mp.technicals, piv = mp && mp.pivots;
     if (!mp || !oc) return null;
-    const cf = buildOptionsConfluence(mp, hist);
-    const mv = loadMvCache(mp.underlying || 'NIFTY');
+    const hasMvArg = arguments.length >= 3;
+    const hasHwArg = arguments.length >= 4;
+    const cf = hasMvArg ? buildOptionsConfluence(mp, hist, mvOverride) : buildOptionsConfluence(mp, hist);
+    const mv = hasMvArg ? mvOverride : loadMvCache(mp.underlying || 'NIFTY');
     const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
     const sec = mv && mv.stocks ? computeSectorBreakdown(mv.stocks) : null;
     const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
@@ -2956,7 +2958,7 @@
     if (vf && vf.signal === 'ABSORPTION' && cf.bias === 'PE') conf -= 22;
     // Check sector agreement (Banks + IT + Energy)
     let secNote = '';
-    const hwFlips = mv ? detectHeavyweightFlips(mp.underlying || 'NIFTY', mv) : null;
+    const hwFlips = hasHwArg ? hwFlipsOverride : (mv ? detectHeavyweightFlips(mp.underlying || 'NIFTY', mv) : null);
     if (hwFlips && hwFlips.hasBaseline) {
       if (hwFlips.bias === 'CE') {
         if (cf.bias === 'CE') conf += 8;
@@ -3769,15 +3771,48 @@
     } catch (e) { return ''; }
   }
 
+  function toIstBarParts(raw) {
+    if (raw == null || raw === '') return { date: '', hm: '', fullTs: '' };
+    const s = String(raw).trim();
+    // 1) Pure numeric Unix timestamp (seconds or ms) → convert to IST wall clock!
+    if (/^\d{10,13}$/.test(s)) {
+      const n = Number(s);
+      const d = new Date((n > 1e12 ? n : n * 1000) + 5.5 * 3600000);
+      if (!isNaN(d.getTime())) {
+        const iso = d.toISOString();
+        return { date: iso.slice(0, 10), hm: iso.slice(11, 16), fullTs: `${iso.slice(0, 19)}+05:30` };
+      }
+    }
+    // 2) Full ISO timestamp with explicit timezone (Z / +00:00 / +05:30) → convert accurately to IST!
+    if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+      const ms = Date.parse(s.replace(' ', 'T'));
+      if (!isNaN(ms)) {
+        const d = new Date(ms + 5.5 * 3600000);
+        const iso = d.toISOString();
+        return { date: iso.slice(0, 10), hm: iso.slice(11, 16), fullTs: `${iso.slice(0, 19)}+05:30` };
+      }
+    }
+    // 3) Naive YYYY-MM-DD HH:MM(:SS) → treat as IST wall clock
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2})(?::(\d{2}))?)?/);
+    if (m) {
+      const hm = m[2] || '09:15';
+      const ss = m[3] || '00';
+      return { date: m[1], hm, fullTs: `${m[1]}T${hm}:${ss}+05:30` };
+    }
+    // 4) HH:MM only
+    const h = s.match(/^(\d{1,2}):(\d{2})$/);
+    if (h) return { date: '', hm: `${h[1].padStart(2, '0')}:${h[2]}`, fullTs: '' };
+    return { date: '', hm: s.slice(-5), fullTs: s };
+  }
+
   function mergeOlderCandles(existing, older) {
     const map = {};
     const keyOf = c => (c.fullTs && String(c.fullTs).trim()) ? String(c.fullTs).trim() : String(c.ts || '');
     (older || []).forEach(c => {
-      const rawTs = String(c.ts || '');
-      const fullTs = c.fullTs || (/\d{4}-\d{2}-\d{2}/.test(rawTs) ? rawTs : '');
+      const tp = toIstBarParts(c.fullTs || c.ts || '');
       const norm = {
-        ts: fullTs ? fullTs.slice(11, 16) : rawTs,
-        fullTs,
+        ts: tp.hm || String(c.ts || ''),
+        fullTs: tp.fullTs || '',
         o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c), v: Math.round(Number(c.v) || 0)
       };
       const k = keyOf(norm);
@@ -5391,7 +5426,8 @@
       entrySpot: pos.entrySpot != null ? round2(pos.entrySpot) : null,
       exitSpot: exitSpotArg != null ? round2(exitSpotArg) : null,
       charges: totChg, pnl: netPnl,
-      reason: reason || 'Bot Exit', why: pos.why || ''
+      reason: reason || 'Bot Exit', why: pos.why || '',
+      isTestRun: !!pos.isTestRun, sigBarTime: pos.sigBarTime || ''
     };
     delete bots.open[botId];
     bots.closed.unshift(rec);
@@ -5410,10 +5446,17 @@
     const inEntryWindow = ignoreClock || (ist.getDay() >= 1 && ist.getDay() <= 5 && !isHoliday(today) && istMins >= (9 * 60 + 20) && istMins <= (15 * 60 + 10));
     const eodSquareOff = !ignoreClock && istMins >= (15 * 60 + 20);
     const oc = mp.optionChain;
-    const hist = (state.pcrHistory && (state.pcrHistory['NIFTY_' + today] || state.pcrHistory[today])) || mp.history || [];
+    const localHist = (state.pcrHistory && (state.pcrHistory['NIFTY_' + today] || state.pcrHistory[today])) || [];
+    const hist = mergePcrHistory(localHist, mp.history || []);
     const mv = loadMvCache('NIFTY');
     const hwFlips = mv ? detectHeavyweightFlips('NIFTY', mv) : null;
-    const ticket = buildAnalystCallTicket(mp, hist);
+    const ticket = buildAnalystCallTicket(mp, hist, mv, hwFlips);
+    const mp15Ref = getStrict15mMp(mp);
+    const latest15Bar = (mp15Ref && mp15Ref.technicals && Array.isArray(mp15Ref.technicals.recentCandles) && mp15Ref.technicals.recentCandles.length)
+      ? mp15Ref.technicals.recentCandles[mp15Ref.technicals.recentCandles.length - 1] : null;
+    const barTimeFor = id => (id === 'smc_sniper' || id === 'hl_sweep')
+      ? (latest15Bar ? (toIstBarParts(latest15Bar.fullTs || latest15Bar.ts).hm || latest15Bar.ts || '') : '')
+      : (mp.slot || (hist.length ? hist[hist.length - 1].slot : '') || '');
     const lotSz = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
 
     let entered = 0, exited = 0, updated = 0;
@@ -5488,7 +5531,8 @@
         sl: round2(fillEntry * (1 - def.slPct)),
         target: round2(fillEntry * (1 + def.tgtPct)),
         entryCharges: estimateFnOCharges('BUY', qty, fillEntry),
-        why: sig.why, sigKey: sig.sigKey || ''
+        why: sig.why, sigKey: sig.sigKey || '',
+        isTestRun: !!ignoreClock, sigBarTime: barTimeFor(def.id)
       };
       reasons[def.id] = `ENTERED ${sig.side} ${pick.strike} @ ₹${fillEntry} (SL ₹${bots.open[def.id].sl} · Tgt ₹${bots.open[def.id].target} · ${sig.why})`;
       entered++;
@@ -5795,8 +5839,8 @@
         sliceHwFlips = { hasBaseline: true, bullFlips, bearFlips, swingPts: round2(swingPts) };
       }
 
-      // Build Analyst Ticket using the EXACT live function when PCR/Option Chain exists
-      const sliceTicket = (sliceOc && sliceHist.length) ? buildAnalystCallTicket(sliceMp, sliceHist) : null;
+      // Build Analyst Ticket using the EXACT live function — passing explicit sliceMv & sliceHwFlips so NO live cache leaks into Replay!
+      const sliceTicket = (sliceOc && sliceHist.length) ? buildAnalystCallTicket(sliceMp, sliceHist, sliceMv, sliceHwFlips) : null;
 
       BOT_DEFS.forEach(def => {
         const bs = botState[def.id];
@@ -5932,11 +5976,18 @@
     });
   }
 
-  function fmtHoldMins(tIn, tOut) {
+  function fmtHoldMins(tIn, tOut, dIn, dOut) {
     const a = parseTimeMins(String(tIn || '').slice(0, 5));
     const b = parseTimeMins(String(tOut || '').slice(0, 5));
-    if (a == null || b == null || b < a) return '';
-    const m = b - a;
+    if (a == null || b == null) return '';
+    let dayDiff = 0;
+    if (dIn && dOut && dOut !== dIn) {
+      const msA = Date.parse(dIn + 'T00:00:00Z'), msB = Date.parse(dOut + 'T00:00:00Z');
+      if (!isNaN(msA) && !isNaN(msB)) dayDiff = Math.round((msB - msA) / 86400000);
+    }
+    const m = dayDiff * 1440 + (b - a);
+    if (m < 0) return '';
+    if (m >= 1440) return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
     return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
   }
 
@@ -5961,17 +6012,16 @@
     const thetaPerMinBase = (0.35 / 15);
     const thetaPerMinExp = (0.85 / 15);
 
-    // Group chronologically by YYYY-MM-DD
+    // Group chronologically by IST YYYY-MM-DD (handles UTC ISO, Unix epoch, or naive IST strings!)
     const norm = candles.map(c => {
-      const s = String(c.ts || '');
-      const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?/);
+      const tp = toIstBarParts(c.fullTs || c.ts || '');
       return {
-        date: m ? m[1] : '',
-        hm: m && m[2] ? m[2] : s.slice(11, 16) || s.slice(-5),
-        fullTs: s,
+        date: tp.date,
+        hm: tp.hm,
+        fullTs: tp.fullTs || String(c.ts || ''),
         o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c), v: Number(c.v || 0)
       };
-    }).filter(c => c.date && c.c > 0);
+    }).filter(c => c.date && c.hm && c.c > 0);
     if (norm.length < 10) return null;
 
     const dayOrder = [];
@@ -6050,13 +6100,21 @@
 
           if (bs.open) {
             const op = bs.open;
-            const move = op.side === 'CE' ? (spot - op.entrySpot) : (op.entrySpot - spot);
             const barsHeld = bi - op.entryBi;
-            const estLtp = Math.max(0.5, round2(op.entryRaw + move * delta - barsHeld * thetaPerBar));
-            let exitReason = '';
-            if (estLtp <= op.sl) exitReason = `SL (-${Math.round(bs.slPct * 100)}%)`;
-            else if (estLtp >= op.target) exitReason = `Target (+${Math.round(bs.tgtPct * 100)}%)`;
-            else if (isLastBar || cur.hm >= '15:15') exitReason = 'EOD Close';
+            const thetaCost = barsHeld * thetaPerBar;
+            // Conservative intra-bar SL/Target check using candle High/Low (SL wins if both touched in same bar!)
+            const advSpot = op.side === 'CE' ? cur.l : cur.h;
+            const favSpot = op.side === 'CE' ? cur.h : cur.l;
+            const advMove = op.side === 'CE' ? (advSpot - op.entrySpot) : (op.entrySpot - advSpot);
+            const favMove = op.side === 'CE' ? (favSpot - op.entrySpot) : (op.entrySpot - favSpot);
+            const closeMove = op.side === 'CE' ? (spot - op.entrySpot) : (op.entrySpot - spot);
+            const advLtp = Math.max(0.5, round2(op.entryRaw + advMove * delta - thetaCost));
+            const favLtp = Math.max(0.5, round2(op.entryRaw + favMove * delta - thetaCost));
+            const closeLtp = Math.max(0.5, round2(op.entryRaw + closeMove * delta - thetaCost));
+            let exitReason = '', estLtp = closeLtp, exitSpotVal = spot;
+            if (advLtp <= op.sl) { exitReason = `SL (-${Math.round(bs.slPct * 100)}%)`; estLtp = op.sl; exitSpotVal = advSpot; }
+            else if (favLtp >= op.target) { exitReason = `Target (+${Math.round(bs.tgtPct * 100)}%)`; estLtp = op.target; exitSpotVal = favSpot; }
+            else if (isLastBar || cur.hm >= '15:15') { exitReason = 'EOD Close'; estLtp = closeLtp; exitSpotVal = spot; }
 
             if (exitReason) {
               const slip = Math.max(0.25, round2(estLtp * slipPct));
@@ -6074,7 +6132,7 @@
                 time: op.time, exitTime: cur.hm, holdMins: barsHeld * barMins,
                 symbol: op.symbol, side: op.side, qty: op.qty,
                 entry: op.entry, exit: fillExit, sl: op.sl, target: op.target,
-                entrySpot: round2(op.entrySpot), exitSpot: round2(spot),
+                entrySpot: round2(op.entrySpot), exitSpot: round2(exitSpotVal),
                 charges: chg, pnl, reason: exitReason, why: op.why
               });
               bs.open = null;
@@ -6084,7 +6142,7 @@
             }
           }
 
-          if (!bs.open && !isLastBar && cur.hm >= '09:20' && cur.hm < '15:00' && bs.dayTrades < 3) {
+          if (!bs.open && !isLastBar && cur.hm >= '09:20' && cur.hm <= '15:10' && bs.dayTrades < 3) {
             const sig = def.id === 'smc_sniper' ? smcSig : hlSig;
             if (sig && !(sig.sigKey && bs.lastSigKey === sig.sigKey)) {
               const strike = def.strikeMode === 'ITM1' ? (sig.side === 'CE' ? atmStrike - atmStep : atmStrike + atmStep) : atmStrike;
@@ -6239,7 +6297,7 @@
           <tbody>${openList.map(op => {
       const mtm = round2(((op.ltp || op.entry) - op.entry) * op.qty);
       return `<tr>
-              <td class="tabular"><small>${esc(op.date || '')}<br><b>${esc(op.time || '—')}</b></small></td>
+              <td class="tabular"><small>${esc(op.date || '')}<br><b>${esc(op.time || '—')}</b>${op.isTestRun ? ` <span class="tag amber" style="font-size:.46rem;padding:1px 4px">TEST</span>` : ''}${op.sigBarTime ? `<br><span class="txt-dim">bar ${esc(op.sigBarTime)}</span>` : ''}</small></td>
               <td><b>${esc(op.botName)}</b></td>
               <td class="tabular"><b>${esc(op.symbol)}</b><small class="txt-dim" style="display:block;font-size:.6rem">Qty ${op.qty}${op.entrySpot ? ` · Spot ${op.entrySpot}` : ''}</small></td>
               <td style="text-align:right" class="tabular">₹${op.entry} → ₹${op.ltp || op.entry}</td>
@@ -6259,9 +6317,10 @@
         ${logs.length ? `<div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Date · Entry → Exit</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit ₹</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Entry Reason</th><th>Exit Reason</th></tr></thead>
           <tbody>${logs.map(t => {
-      const hold = fmtHoldMins(t.time, t.exitTime);
+      const hold = fmtHoldMins(t.time, t.exitTime, t.date, t.exitDate || t.date);
+      const xDay = t.exitDate && t.date && t.exitDate !== t.date;
       return `<tr>
-              <td class="tabular"><small>${esc(t.date || '—')}<br><b>${esc(t.time || '—')}</b> → <b>${esc(t.exitTime || '—')}</b>${hold ? ` <span class="txt-dim">(${hold})</span>` : ''}</small></td>
+              <td class="tabular"><small>${esc(t.date || '—')}${xDay ? ` → ${esc(t.exitDate.slice(5))}` : ''}${t.isTestRun ? ` <span class="tag amber" style="font-size:.46rem;padding:1px 4px">TEST</span>` : ''}<br><b>${esc(t.time || '—')}</b> → <b>${esc(t.exitTime || '—')}</b>${hold ? ` <span class="txt-dim">(${hold})</span>` : ''}${t.sigBarTime ? `<br><span class="txt-dim">signal bar ${esc(t.sigBarTime)}</span>` : ''}</small></td>
               <td><b>${esc(t.botName)}</b></td>
               <td class="tabular">${esc(t.symbol)}${t.entrySpot ? `<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}${t.exitSpot ? `→${t.exitSpot}` : ''}</small>` : ''}</td>
               <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
@@ -6346,7 +6405,7 @@
           <div class="sec-h" style="margin-top:0">
             <div>
               <h2><i class="fas fa-clock-rotate-left txt-amber"></i> Single-Day Replay (All 7 Bots)</h2>
-              <div class="txt-dim" style="font-size:.72rem">Replay any saved session bar-by-bar (15m candles + PCR snapshots) to see how all 7 bots would have performed vs you — even after market close or on weekends!</div>
+              <div class="txt-dim" style="font-size:.72rem">Replay any saved session bar-by-bar (15m candles + PCR snapshots) using the exact live bot rules — no future cache leaks. <b>Note:</b> <i>Test-Run</i> evaluates only <b>now's single live snapshot</b> (real LTP, stays open); <i>Day Replay</i> simulates <b>09:15→15:15</b> bar-by-bar (Delta–Theta proxy, closes by EOD).</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               ${dates.length ? `<select id="rep_date" style="padding:6px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.78rem">${dates.map(d => `<option value="${esc(d.date)}" ${rep && rep.date === d.date ? 'selected' : ''}>${esc(d.date)} (${d.candleCount >= 3 ? `${d.candleCount}c` : ''}${d.candleCount >= 3 && d.hist.length ? '+' : ''}${d.hist.length ? `${d.hist.length}p` : ''})</option>`).join('')}</select>
