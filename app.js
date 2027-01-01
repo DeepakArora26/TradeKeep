@@ -82,6 +82,9 @@
   }
 
   const HOL_AUTO_KEY = 'tk_nse_auto_try_v1';
+  const MP_CACHE_KEY = 'tk_market_pulse_cache_v1';
+  function loadMpCache(u) { try { var c = JSON.parse(localStorage.getItem(MP_CACHE_KEY) || '{}'); return c[u || 'NIFTY'] || null; } catch (e) { return null; } }
+  function saveMpCache(u, d) { try { var c = JSON.parse(localStorage.getItem(MP_CACHE_KEY) || '{}'); c[u || 'NIFTY'] = d; localStorage.setItem(MP_CACHE_KEY, JSON.stringify(c)); } catch (e) {} }
   // Official NSE Equity Derivatives (F&O) weekday trading holidays (verified circulars)
   const NSE_FALLBACK_HOLIDAYS = {
     '2025-02-26': 'Mahashivratri',
@@ -1940,7 +1943,7 @@
     destroyCharts(); renderRail(); syncBnav();
     const root = document.getElementById('viewRoot');
     if (view === 'home') renderHome(root);
-    else if (view === 'market') renderMarketPulse(root);
+    else if (view === 'market') { if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY'); renderMarketPulse(root); }
     else if (view === 'calendar') renderCalendar(root);
     else if (view === 'analytics') renderAnalytics(root);
     else if (view === 'import') renderImport(root);
@@ -2234,6 +2237,7 @@
         return false;
       }
       ui.market.data = res;
+      saveMpCache(res.underlying || ui.market.underlying || 'NIFTY', res);
       if (Array.isArray(res.history) && res.history.length) {
         if (!state.pcrHistory) state.pcrHistory = {};
         state.pcrHistory[res.date] = res.history;
@@ -2299,6 +2303,7 @@
 
   function renderMarketPulse(root) {
     const today = localDay();
+    if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY');
     const mp = ui.market.data;
     const oc = mp && mp.optionChain;
     const spot = (mp && mp.spot) || {};
@@ -2315,7 +2320,7 @@
       <div class="ph">
         <div>
           <h1>Market Pulse &amp; 15-Min PCR Tracker</h1>
-          <p>Live <b>${esc(ui.market.underlying)}</b> Option Chain, 15-min PCR delta, OI writing walls, Max Pain, ATM Straddle &amp; chop regime (via Kotak Neo read-only data API).</p>
+          <p>Live <b>${esc(ui.market.underlying)}</b> Option Chain, 15-min PCR delta, OI writing walls, Max Pain, ATM Straddle &amp; chop regime${mp && mp.fetchedAt ? ` · <span class="txt-amber">Last fetched ${new Date(mp.fetchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}.</p>
         </div>
         <div class="ph-actions">
           <div class="chips">${['NIFTY', 'BANKNIFTY'].map(u => `<button type="button" class="chip ${ui.market.underlying === u ? 'active' : ''}" onclick="TK.setMarketUnderlying('${u}')">${u}</button>`).join('')}</div>
@@ -4230,7 +4235,7 @@
     refreshLiveNow: async () => { await refreshKotakPositions(false); await syncKotakTrades(true); },
     fetchMarketPulse,
     fillPlanFromPulse,
-    setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = null; renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
+    setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
     toggleMarketAuto: v => { ui.market.auto15m = !!v; toast(v ? 'Auto-fetching PCR every 15 min!' : 'Auto 15m OFF', 'xp'); },
     openHolidaysModal,
     fetchNseHolidays,
