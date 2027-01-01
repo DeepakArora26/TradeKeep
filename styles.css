@@ -627,3 +627,12 @@ table.tbl tbody tr:hover{background:var(--chip)}
 .live-dot{width:9px;height:9px;border-radius:50%;background:var(--win);box-shadow:0 0 0 4px rgba(var(--win-rgb),.22);display:inline-block}
 .lp-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;background:var(--chip);border:1px solid var(--line)}
 .lp-row.bad{background:rgba(var(--loss-rgb),.1);border-color:rgba(var(--loss-rgb),.48)}
+
+/* Market Pulse: Option Chain OI Bars */
+.oi-bar{position:relative;height:18px;border-radius:6px;background:var(--chip);overflow:hidden;display:flex;align-items:center;padding:0 6px;font-size:.66rem;font-weight:700}
+.oi-bar i{position:absolute;top:0;bottom:0;opacity:.28}
+.oi-bar.ce{justify-content:flex-end}
+.oi-bar.ce i{right:0;background:var(--loss)}
+.oi-bar.pe i{left:0;background:var(--win)}
+.oi-bar span{position:relative;z-index:1}
+tr.atm-row td{background:rgba(var(--amber-rgb),.1)!important}

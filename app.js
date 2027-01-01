@@ -144,6 +144,7 @@
     charts: {},
     holYear: new Date().getFullYear(),
     holFetching: false,
+    market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: false },
     kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
@@ -415,6 +416,7 @@
       st.holidays = Object.assign({}, NSE_FALLBACK_HOLIDAYS);
       st.holidaysMeta = { source: 'builtin-nse', segment: 'FO', fetchedAt: null };
     }
+    st.pcrHistory = st.pcrHistory && typeof st.pcrHistory === 'object' ? st.pcrHistory : {};
     if (!st.holidaysMeta || typeof st.holidaysMeta !== 'object') {
       st.holidaysMeta = { source: 'manual', segment: 'FO', fetchedAt: null };
     }
@@ -583,7 +585,9 @@
     kotakConnect(totp) { return this.call('kotakConnect', null, { totp }, 25000); },
     kotakDisconnect() { return this.call('kotakDisconnect', null, {}, 15000); },
     kotakFetchTrades() { return this.call('kotakFetchTrades', null, null, 30000); },
-    kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); }
+    kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
+    kotakMarketPulse(underlying) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY' }, null, 30000); },
+    kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); }
   };
 
   // FIX #1: Split state into chunked keys to eliminate Google Sheets' 50,000-char cell limit!
@@ -593,6 +597,7 @@
       rules: st.rules, targets: st.targets, rewards: st.rewards, imports: st.imports,
       dayNotes: st.dayNotes, prePlans: st.prePlans, settings: st.settings,
       holidays: st.holidays || {}, holidaysMeta: st.holidaysMeta || { source: 'manual', segment: 'FO', fetchedAt: null },
+      pcrHistory: st.pcrHistory || {},
       xpBonus: st.xpBonus || 0, xpPenalty: st.xpPenalty || 0, theme: st.theme || 'dark', isDemo: !!st.isDemo
     };
     entries.tk_meta = JSON.stringify(meta);
@@ -1889,6 +1894,7 @@
     const xp = calcXP();
     const items = [
       { id: 'home', label: 'Overview', ico: 'fa-house', col: 'accent' },
+      { id: 'market', label: 'Market Pulse', ico: 'fa-wave-square', col: 'amber', badge: 'PCR', hot: true },
       { id: 'calendar', label: 'P&L Calendar', ico: 'fa-calendar-days', col: 'win' },
       { id: 'analytics', label: 'CE/PE & Time Edge', ico: 'fa-chart-line', col: 'sky' },
       { id: 'import', label: 'Import Excel', ico: 'fa-file-excel', col: 'emerald' },
@@ -1905,11 +1911,11 @@
       </button>
       <div class="r-grp">
         <div class="r-lbl">Workspace</div>
-        ${items.slice(0, 4).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
+        ${items.slice(0, 5).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
       </div>
       <div class="r-grp">
         <div class="r-lbl">Growth &amp; Discipline</div>
-        ${items.slice(4).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
+        ${items.slice(5).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
       </div>
       <div class="r-rank" onclick="nav('rewards')">
         <div class="r-rank-top"><b><i class="fas ${xp.rank.ico} txt-amber"></i> ${esc(xp.rank.name)}</b><span>LV ${xp.rank.lv}</span></div>
@@ -1924,7 +1930,7 @@
   function syncBnav() {
     document.querySelectorAll('#bnav .bn[data-v]').forEach(b => {
       const v = b.getAttribute('data-v');
-      b.classList.toggle('active', v === ui.view || (v === 'more' && ['import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
+      b.classList.toggle('active', v === ui.view || (v === 'more' && ['market', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
     });
   }
   function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
@@ -1934,6 +1940,7 @@
     destroyCharts(); renderRail(); syncBnav();
     const root = document.getElementById('viewRoot');
     if (view === 'home') renderHome(root);
+    else if (view === 'market') renderMarketPulse(root);
     else if (view === 'calendar') renderCalendar(root);
     else if (view === 'analytics') renderAnalytics(root);
     else if (view === 'import') renderImport(root);
@@ -2106,6 +2113,246 @@
         }
       }
     });
+  }
+
+  /* ===================== MARKET PULSE: NIFTY 15-MIN PCR & OPTION-BUYER LAB ===================== */
+  function fmtOI(n) {
+    const v = Number(n) || 0, a = Math.abs(v);
+    if (a >= 1e7) return (v / 1e7).toFixed(2) + ' Cr';
+    if (a >= 1e5) return (v / 1e5).toFixed(2) + ' L';
+    if (a >= 1e3) return (v / 1e3).toFixed(1) + ' K';
+    return String(Math.round(v));
+  }
+  function classifyPcrMove(cur, prev) {
+    if (!prev) return { label: 'Opening', cls: '' };
+    const dp = round2(cur.pcrOi - prev.pcrOi);
+    const ds = round2((cur.spot || 0) - (prev.spot || 0));
+    if (ds > 15 && dp < -0.04) return { label: 'Bearish Trap!', cls: 'loss' };
+    if (ds < -15 && dp > 0.04) return { label: 'Support Bounce', cls: 'win' };
+    if (dp >= 0.05) return { label: 'Put Writing ↑', cls: 'win' };
+    if (dp <= -0.05) return { label: 'Call Writing ↓', cls: 'loss' };
+    return { label: 'Sideways / Flat', cls: 'amber' };
+  }
+  function computeMarketVerdict(mp, hist) {
+    const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {};
+    if (!oc) return { regime: 'UNKNOWN', cls: 'amber', title: 'Waiting for Option Chain', desc: 'Fetch live data from Kotak Neo to compute PCR & regime.' };
+    const prev = hist.length >= 2 ? hist[hist.length - 2] : null;
+    const dPcr = prev ? round2(oc.pcrOi - prev.pcrOi) : 0;
+    const rangePct = (spot.high > spot.low) ? Math.round(((spot.ltp - spot.low) / (spot.high - spot.low)) * 100) : 50;
+    let score = 0;
+    if (oc.pcrOi >= 1.15) score += 1; else if (oc.pcrOi <= 0.85) score -= 1;
+    if (oc.netOiDiff > 0) score += 1; else if (oc.netOiDiff < 0) score -= 1;
+    if (dPcr >= 0.04) score += 1; else if (dPcr <= -0.04) score -= 1;
+    if (spot.changePct >= 0.35) score += 1; else if (spot.changePct <= -0.35) score -= 1;
+    if (score >= 2) return { regime: 'BULLISH', cls: 'win', title: 'Trending Bullish — Favor CE Pullbacks', desc: `PCR ${oc.pcrOi.toFixed(2)} (${dPcr >= 0 ? '+' : ''}${dPcr.toFixed(2)} / 15m) · Put writers active · Spot at ${rangePct}% of day range.` };
+    if (score <= -2) return { regime: 'BEARISH', cls: 'loss', title: 'Trending Bearish — Favor PE Pullbacks', desc: `PCR ${oc.pcrOi.toFixed(2)} (${dPcr >= 0 ? '+' : ''}${dPcr.toFixed(2)} / 15m) · Call writers active · Spot at ${rangePct}% of day range.` };
+    return { regime: 'SIDEWAYS', cls: 'amber', title: 'Sideways / Chop Zone — Protect Capital!', desc: `Mixed PCR (${oc.pcrOi.toFixed(2)}) & OI flow. Avoid rapid PE↔CE flipping until NIFTY breaks ${oc.maxCeStrike || 'R'} or ${oc.maxPeStrike || 'S'}.` };
+  }
+
+  async function fetchMarketPulse(silent) {
+    if (!isCloudConfigured() || !TK_API.token) {
+      if (!silent) toast('Connect Cloud Sync first (uses Kotak Access Token via app-script.gs v6).', 'loss');
+      return false;
+    }
+    if (ui.market.loading) return false;
+    ui.market.loading = true; ui.market.err = '';
+    if (!silent && ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot'));
+    try {
+      const res = await TK_API.kotakMarketPulse(ui.market.underlying || 'NIFTY');
+      if (!res || !res.success) {
+        const msg = (res && res.error) || 'Could not fetch Market Pulse (deploy app-script.gs v6).';
+        ui.market.err = msg;
+        if (!silent) toast(msg, 'loss');
+        return false;
+      }
+      ui.market.data = res;
+      if (Array.isArray(res.history) && res.history.length) {
+        if (!state.pcrHistory) state.pcrHistory = {};
+        state.pcrHistory[res.date] = res.history;
+        // Keep only last 5 days locally
+        const keys = Object.keys(state.pcrHistory).sort();
+        while (keys.length > 5) delete state.pcrHistory[keys.shift()];
+        saveState();
+      }
+      if (!silent) toast(`${res.underlying} Pulse updated (${res.slot})!`, 'win');
+      return true;
+    } catch (e) {
+      ui.market.err = e.message || 'Market Pulse error';
+      if (!silent) toast(ui.market.err, 'loss');
+      return false;
+    } finally {
+      ui.market.loading = false;
+      if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot'));
+    }
+  }
+
+  function fillPlanFromPulse() {
+    const mp = ui.market.data;
+    if (!mp || !mp.optionChain) { toast('Fetch live pulse first!', 'loss'); return; }
+    const oc = mp.optionChain, hist = (state.pcrHistory && state.pcrHistory[mp.date]) || mp.history || [];
+    const v = computeMarketVerdict(mp, hist);
+    const iso = localDay();
+    state.prePlans[iso] = Object.assign({}, state.prePlans[iso] || {}, {
+      direction: v.regime === 'BULLISH' ? 'BULLISH' : v.regime === 'BEARISH' ? 'BEARISH' : 'RANGE',
+      bias: `${v.regime} · PCR ${oc.pcrOi.toFixed(2)} · Max Pain ${oc.maxPain}`,
+      levels: `S: ${oc.maxPeStrike} (PE OI) · R: ${oc.maxCeStrike} (CE OI)`,
+      focus: v.regime === 'SIDEWAYS' ? 'Wait for breakout' : (v.regime === 'BULLISH' ? 'VWAP Pullback CE' : 'VWAP Pullback PE'),
+      updatedAt: new Date().toISOString()
+    });
+    saveState();
+    toast('Pre-Market Game Plan pre-filled from live NIFTY Pulse!', 'win');
+    openPreMarketModal(iso);
+  }
+
+  function drawPcrChart(hist) {
+    const el = document.getElementById('pcrChart');
+    if (!el || typeof Chart === 'undefined' || !hist || hist.length < 1) return;
+    const isLight = document.body.classList.contains('light');
+    ui.charts.pcr = new Chart(el.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: hist.map(h => h.slot),
+        datasets: [
+          { label: 'PCR (OI)', data: hist.map(h => h.pcrOi), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,.15)', yAxisID: 'y', tension: 0.28, fill: true, borderWidth: 2.5, pointRadius: 3.5 },
+          { label: 'NIFTY Spot', data: hist.map(h => h.spot), borderColor: '#06b6d4', yAxisID: 'y1', tension: 0.25, fill: false, borderWidth: 2, borderDash: [4, 3], pointRadius: 2.5 }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: isLight ? '#4b5550' : '#9aa5a0', boxWidth: 12 } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: isLight ? '#64748b' : '#7b879e' } },
+          y: { position: 'left', grid: { color: isLight ? 'rgba(24,24,20,.06)' : 'rgba(255,255,255,.06)' }, ticks: { color: '#f59e0b' } },
+          y1: { position: 'right', grid: { display: false }, ticks: { color: '#06b6d4' } }
+        }
+      }
+    });
+  }
+
+  function renderMarketPulse(root) {
+    const today = localDay();
+    const mp = ui.market.data;
+    const oc = mp && mp.optionChain;
+    const spot = (mp && mp.spot) || {};
+    const hist = ((mp && mp.history) || (state.pcrHistory && state.pcrHistory[today]) || []).slice().sort((a, b) => a.slot.localeCompare(b.slot));
+    const cur = hist[hist.length - 1] || null;
+    const prev = hist.length >= 2 ? hist[hist.length - 2] : null;
+    const first = hist.length ? hist[0] : null;
+    const d15 = (cur && prev) ? round2(cur.pcrOi - prev.pcrOi) : null;
+    const dOpen = (cur && first && hist.length > 1) ? round2(cur.pcrOi - first.pcrOi) : null;
+    const verdict = computeMarketVerdict(mp, hist);
+    const chopHist = detectSidewaysChopDays(state.trades);
+
+    root.innerHTML = `
+      <div class="ph">
+        <div>
+          <h1>Market Pulse &amp; 15-Min PCR Tracker</h1>
+          <p>Live <b>${esc(ui.market.underlying)}</b> Option Chain, 15-min PCR delta, OI writing walls, Max Pain, ATM Straddle &amp; chop regime (via Kotak Neo read-only data API).</p>
+        </div>
+        <div class="ph-actions">
+          <div class="chips">${['NIFTY', 'BANKNIFTY'].map(u => `<button type="button" class="chip ${ui.market.underlying === u ? 'active' : ''}" onclick="TK.setMarketUnderlying('${u}')">${u}</button>`).join('')}</div>
+          <label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" ${ui.market.auto15m ? 'checked' : ''} onchange="TK.toggleMarketAuto(this.checked)"><span>Auto 15m</span></label>
+          ${oc ? `<button type="button" class="btn" onclick="TK.fillPlanFromPulse()"><i class="fas fa-compass txt-amber"></i> Fill Game Plan</button>` : ''}
+          <button type="button" class="btn prim" onclick="TK.fetchMarketPulse(false)" ${ui.market.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.market.loading ? 'fa-spin' : ''}"></i> ${ui.market.loading ? 'Fetching…' : 'Fetch Live Pulse'}</button>
+        </div>
+      </div>
+
+      ${ui.market.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Market Data Notice</b><span>${esc(ui.market.err)}</span></div></div>` : ''}
+      ${mp && mp.warnings && mp.warnings.length ? `<div class="breaker warn" style="margin-bottom:14px"><i class="fas fa-circle-info txt-amber"></i><div><b>Partial Feed Warning</b><span>${esc(mp.warnings.join(' · '))}</span></div></div>` : ''}
+
+      ${!mp ? `<div class="card" style="margin-bottom:16px">
+        <div class="empty" style="padding:26px">
+          <i class="fas fa-wave-square txt-amber"></i>
+          <h3>No live ${esc(ui.market.underlying)} snapshot fetched yet</h3>
+          <p>Click <b>Fetch Live Pulse</b> to pull Spot, Option Chain, PCR, OI Flow &amp; ATM Straddle from Kotak Neo.<br><span class="txt-dim" style="font-size:.73rem">Only needs your Kotak Access Token in <b>Kotak Neo → Edit Creds</b> + deployed <b>app-script.gs v6</b> (no static IP required).</span></p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px">
+            <button type="button" class="btn prim" onclick="TK.fetchMarketPulse(false)"><i class="fas fa-bolt"></i> Fetch Live Pulse</button>
+            <button type="button" class="btn" onclick="TK.openKotakModal()"><i class="fas fa-plug-circle-bolt"></i> Kotak Neo Setup</button>
+          </div>
+        </div>
+      </div>` : `
+        <div class="sig-item ${verdict.cls === 'win' ? 'ok' : verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
+          <i class="fas ${verdict.cls === 'win' ? 'fa-arrow-trend-up' : verdict.cls === 'loss' ? 'fa-arrow-trend-down' : 'fa-wave-square'}"></i>
+          <div>
+            <b>${esc(verdict.title)}</b>
+            <span>${esc(verdict.desc)}${verdict.regime === 'SIDEWAYS' && chopHist.count ? ` · Your past ${chopHist.count} chop day(s) cost <b>${fmtINR(chopHist.totalPnl)}</b>.` : ''}</span>
+          </div>
+        </div>
+
+        <div class="prop-kpis" style="margin-bottom:16px">
+          <div class="prop-tile"><span>${esc(mp.underlying)} Spot</span><b class="tabular">${spot.ltp ? spot.ltp.toLocaleString('en-IN') : '—'}</b><small class="${spot.changePct >= 0 ? 'txt-win' : 'txt-loss'}">${spot.changePct >= 0 ? '+' : ''}${spot.changePct}% · H:${spot.high || '—'} L:${spot.low || '—'}</small></div>
+          <div class="prop-tile"><span>PCR (OI) · ${esc(mp.slot)}</span><b class="tabular ${oc && oc.pcrOi >= 1.1 ? 'txt-win' : oc && oc.pcrOi <= 0.85 ? 'txt-loss' : 'txt-amber'}">${oc ? oc.pcrOi.toFixed(2) : '—'}</b><small>${d15 != null ? `<b class="${d15 >= 0 ? 'txt-win' : 'txt-loss'}">${d15 >= 0 ? '+' : ''}${d15.toFixed(2)}</b> vs 15m` : '1st slot'}${dOpen != null ? ` · ${dOpen >= 0 ? '+' : ''}${dOpen.toFixed(2)} vs open` : ''}</small></div>
+          <div class="prop-tile"><span>PCR (Volume)</span><b class="tabular">${oc ? oc.pcrVol.toFixed(2) : '—'}</b><small>Intraday activity bias</small></div>
+          <div class="prop-tile"><span>Net OI Flow (PE−CE Δ)</span><b class="tabular ${oc && oc.netOiDiff >= 0 ? 'txt-win' : 'txt-loss'}">${oc ? fmtOI(oc.netOiDiff) : '—'}</b><small>CEΔ ${oc ? fmtOI(oc.ceOiChg) : '—'} · PEΔ ${oc ? fmtOI(oc.peOiChg) : '—'}</small></div>
+          <div class="prop-tile"><span>Support / Resistance</span><b class="tabular" style="font-size:1rem">${oc ? `${oc.maxPeStrike} / ${oc.maxCeStrike}` : '—'}</b><small>Fresh walls: PE+${oc ? oc.maxPeChgStrike : '—'} · CE+${oc ? oc.maxCeChgStrike : '—'}</small></div>
+          <div class="prop-tile"><span>ATM Straddle / Max Pain</span><b class="tabular txt-amber">${oc ? '±' + Math.round(oc.atmStraddle) + 'p' : '—'}</b><small>Max Pain: ${oc ? oc.maxPain : '—'} · ATM ${oc ? oc.atmStrike : '—'}</small></div>
+        </div>
+      `}
+
+      <div class="grid-2" style="margin-bottom:16px">
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>15-Min PCR vs ${esc(ui.market.underlying)} Spot</h2><span class="tag">${hist.length} bar(s)</span></div>
+          ${hist.length ? `<div class="chart-box sm"><canvas id="pcrChart"></canvas></div>` : `<div class="empty" style="padding:26px"><p>Each 15-min snapshot builds your intraday PCR curve here.</p></div>`}
+        </div>
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Intraday Pivots &amp; Straddle Range</h2></div>
+          ${mp && mp.pivots ? `
+            <div class="yr-meta" style="margin-bottom:10px">
+              <div><span>Pivot (P)</span><b class="tabular">${mp.pivots.p}</b></div>
+              <div><span>R1 / R2</span><b class="tabular txt-loss">${mp.pivots.r1} / ${mp.pivots.r2}</b></div>
+              <div><span>S1 / S2</span><b class="tabular txt-win">${mp.pivots.s1} / ${mp.pivots.s2}</b></div>
+              <div><span>Expected Range</span><b class="tabular txt-amber">${oc && spot.ltp ? Math.round(spot.ltp - oc.atmStraddle) + ' – ' + Math.round(spot.ltp + oc.atmStraddle) : '—'}</b></div>
+            </div>
+          ` : ''}
+          <div class="ins-item"><span class="ico sm sky"><i class="fas fa-clock"></i></span><div><b>Background 15-Min Recording (Optional)</b><span>In Apps Script editor, run <code>setupPcr15MinTrigger()</code> once to log NIFTY PCR every 15 min (Mon–Fri 09:15–15:35 IST) even while your browser is closed!</span></div></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <div class="sec-h" style="margin-top:0"><h2>15-Minute PCR History Log</h2><span class="txt-dim" style="font-size:.72rem">Compares every 15m slot vs previous PCR</span></div>
+        ${hist.length ? `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Time</th><th style="text-align:right">Spot</th><th style="text-align:right">PCR (OI)</th><th style="text-align:right">Δ PCR (15m)</th><th style="text-align:right">PCR (Vol)</th><th style="text-align:right">Net OI Flow</th><th>Signal</th></tr></thead>
+          <tbody>${hist.slice().reverse().map((h, i, arr) => {
+            const p = arr[i + 1] || null;
+            const d = p ? round2(h.pcrOi - p.pcrOi) : null;
+            const mv = classifyPcrMove(h, p);
+            return `<tr>
+              <td class="tabular"><b>${esc(h.slot)}</b></td>
+              <td style="text-align:right" class="tabular">${h.spot ? h.spot.toLocaleString('en-IN') : '—'}</td>
+              <td style="text-align:right;font-weight:800" class="tabular">${Number(h.pcrOi).toFixed(2)}</td>
+              <td style="text-align:right;font-weight:700" class="tabular ${d == null ? 'txt-dim' : d > 0 ? 'txt-win' : d < 0 ? 'txt-loss' : ''}">${d == null ? '—' : (d >= 0 ? '+' : '') + d.toFixed(2)}</td>
+              <td style="text-align:right" class="tabular txt-dim">${Number(h.pcrVol || 0).toFixed(2)}</td>
+              <td style="text-align:right" class="tabular ${h.netOiDiff >= 0 ? 'txt-win' : 'txt-loss'}">${fmtOI(h.netOiDiff)}</td>
+              <td><span class="tag ${mv.cls}">${esc(mv.label)}</span></td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>` : `<div class="empty" style="padding:20px"><p>No 15-min PCR readings saved today yet. Click <b>Fetch Live Pulse</b> to log your first slot.</p></div>`}
+      </div>
+
+      ${oc && oc.chain && oc.chain.length ? `<div class="card">
+        <div class="sec-h" style="margin-top:0"><h2>ATM ± 8 Option Chain (OI Walls)</h2><span class="tag amber">ATM ${oc.atmStrike}</span></div>
+        ${(function () {
+          const maxOi = Math.max(1, ...oc.chain.map(r => Math.max(r.ce.oi || 0, r.pe.oi || 0)));
+          return `<div class="tbl-wrap"><table class="tbl">
+            <thead><tr><th style="text-align:right">CE LTP</th><th style="text-align:right">CE OI Δ</th><th>CE OI</th><th style="text-align:center">Strike</th><th>PE OI</th><th>PE OI Δ</th><th>PE LTP</th></tr></thead>
+            <tbody>${oc.chain.map(r => {
+              const isAtm = r.strike === oc.atmStrike;
+              const ceW = Math.round(((r.ce.oi || 0) / maxOi) * 100);
+              const peW = Math.round(((r.pe.oi || 0) / maxOi) * 100);
+              return `<tr class="${isAtm ? 'atm-row' : ''}">
+                <td style="text-align:right" class="tabular">${r.ce.ltp ? '₹' + r.ce.ltp : '—'}</td>
+                <td style="text-align:right" class="tabular ${r.ce.oiChg > 0 ? 'txt-loss' : 'txt-win'}">${fmtOI(r.ce.oiChg)}</td>
+                <td style="min-width:110px"><div class="oi-bar ce"><i style="width:${ceW}%"></i><span>${fmtOI(r.ce.oi)}</span></div></td>
+                <td style="text-align:center;font-weight:800" class="tabular">${r.strike}${r.strike === oc.maxCeStrike ? ' <small class="txt-loss">R</small>' : r.strike === oc.maxPeStrike ? ' <small class="txt-win">S</small>' : ''}</td>
+                <td style="min-width:110px"><div class="oi-bar pe"><i style="width:${peW}%"></i><span>${fmtOI(r.pe.oi)}</span></div></td>
+                <td class="tabular ${r.pe.oiChg > 0 ? 'txt-win' : 'txt-loss'}">${fmtOI(r.pe.oiChg)}</td>
+                <td class="tabular">${r.pe.ltp ? '₹' + r.pe.ltp : '—'}</td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table></div>`;
+        })()}
+      </div>` : ''}`;
+    if (hist.length) drawPcrChart(hist);
   }
 
   /* ===================== 2. CALENDAR HEATMAP ===================== */
@@ -3518,7 +3765,13 @@
         if (!silent && res && res.error) toast(res.error, 'loss');
         return false;
       }
-      ui.kotak.positions = Array.isArray(res.positions) ? res.positions : [];
+      ui.kotak.positions = (Array.isArray(res.positions) ? res.positions : []).map(p => {
+        const opt = detectOptType(p.symbol, '');
+        if ((opt === 'CE' || opt === 'PE') && p.ltp != null && p.avgEntry > 0 && p.avgEntry < 1500 && p.ltp > 5000) {
+          return Object.assign({}, p, { ltp: null, unrealized: null });
+        }
+        return p;
+      });
       ui.kotak.posAt = res.fetchedAt || new Date().toISOString();
       if (ui.view === 'home') nav('home');
       return true;
@@ -3551,7 +3804,8 @@
       </div>
       ${pos.length ? pos.map(p => {
         const opt = detectOptType(p.symbol, '');
-        const lots = round2(p.qty / lot);
+        const posLot = (p.lotSize && p.lotSize > 0) ? p.lotSize : lot;
+        const lots = round2(p.qty / posLot);
         const pv = plan ? validateTradeAgainstPlan({ date: today, optType: opt, side: p.side, setup: 'Live' }, plan) : null;
         const heavy = sa.avgQtyWin > 0 && p.qty >= sa.avgQtyWin * 1.35;
         const breach = p.unrealized != null && (todayPnl + p.unrealized) <= -maxLoss;
@@ -3860,6 +4114,10 @@
     },
     syncKotakTrades,
     refreshLiveNow: async () => { await refreshKotakPositions(false); await syncKotakTrades(true); },
+    fetchMarketPulse,
+    fillPlanFromPulse,
+    setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = null; renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
+    toggleMarketAuto: v => { ui.market.auto15m = !!v; toast(v ? 'Auto-fetching PCR every 15 min!' : 'Auto 15m OFF', 'xp'); },
     openHolidaysModal,
     fetchNseHolidays,
     loadBuiltinHolidays: () => {
@@ -4153,6 +4411,11 @@
       syncKotakTrades(true);
     }
   }, 120000);
+  setInterval(() => {
+    if (ui.market.auto15m && isCloudConfigured() && TK_API.token && document.visibilityState === 'visible' && navigator.onLine !== false && isMarketHoursIST()) {
+      fetchMarketPulse(true);
+    }
+  }, 15 * 60 * 1000);
 
   if (state.theme === 'light') document.body.classList.add('light');
   nav('home'); refreshSyncBadge();
