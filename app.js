@@ -4567,6 +4567,10 @@
     const lotSz = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
 
     let entered = 0, exited = 0, updated = 0;
+    const reasons = {};
+    const prevBar = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
+    const d15Now = prevBar ? round2(oc.pcrOi - prevBar.pcrOi) : 0;
+    const vfNow = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
     BOT_DEFS.forEach(def => {
       // 1) Mark & auto-exit any open position for this bot first
       const op = bots.open[def.id];
@@ -4574,28 +4578,38 @@
         const ltp = getLiveOptionLtp('NIFTY', op.strike, op.optType) || op.ltp;
         if (ltp !== op.ltp) { op.ltp = ltp; updated++; }
         if (eodSquareOff) {
-          closeBotPosition(def.id, ltp, 'EOD Square-Off 15:20'); exited++;
+          closeBotPosition(def.id, ltp, 'EOD Square-Off 15:20'); exited++; reasons[def.id] = 'Closed at EOD 15:20';
         } else if (op.sl > 0 && ltp <= op.sl) {
-          closeBotPosition(def.id, ltp, `Auto SL (-${Math.round(def.slPct * 100)}%)`); exited++;
+          closeBotPosition(def.id, ltp, `Auto SL (-${Math.round(def.slPct * 100)}%)`); exited++; reasons[def.id] = 'Auto SL hit';
         } else if (op.target > 0 && ltp >= op.target) {
-          closeBotPosition(def.id, ltp, `Auto Target (+${Math.round(def.tgtPct * 100)}%)`); exited++;
+          closeBotPosition(def.id, ltp, `Auto Target (+${Math.round(def.tgtPct * 100)}%)`); exited++; reasons[def.id] = 'Auto Target hit';
+        } else {
+          reasons[def.id] = `Holding ${op.symbol} (LTP ₹${ltp})`;
         }
         return;
       }
       // 2) Check new entry if enabled, inside window, and < 3 trades today
-      if (!bots.enabled[def.id] || !inEntryWindow) return;
+      if (!bots.enabled[def.id]) { reasons[def.id] = 'Paused (toggle ON to run)'; return; }
+      if (!inEntryWindow) { reasons[def.id] = 'Outside 09:20–15:10 IST (use Test-Run)'; return; }
       const todayCnt = bots.closed.filter(t => t.botId === def.id && t.date === today).length;
-      if (todayCnt >= 3) return;
+      if (todayCnt >= 3) { reasons[def.id] = 'Max 3 trades/day reached'; return; }
       const sig = evalBotSignal(def.id, mp, hist, mv, hwFlips, ticket);
-      if (!sig) return;
+      if (!sig) {
+        if (def.id === 'pcr_trend') reasons[def.id] = `No trigger — PCR ${oc.pcrOi.toFixed(2)} (need ≥1.15/≤0.85), OI ${fmtOI(oc.netOiDiff)}, ΔPCR ${d15Now >= 0 ? '+' : ''}${d15Now.toFixed(2)}`;
+        else if (def.id === 'hw_flip') reasons[def.id] = !hwFlips ? 'No Index Movers data cached' : !hwFlips.hasBaseline ? 'Need 2+ Movers snapshots for flip baseline' : `No flip — ${hwFlips.bullFlips}↑/${hwFlips.bearFlips}↓, Δ${hwFlips.swingPts.toFixed(1)}p`;
+        else if (def.id === 'vol_mom') reasons[def.id] = !vfNow ? 'No Volume Flow data (fetch Index Movers)' : `Volume ${vfNow.signal} (${vfNow.buyPressurePct}% buy, need ≥58% directional)`;
+        else if (def.id === 'trap_fade') reasons[def.id] = 'No Bearish Trap / Distribution / Absorption right now';
+        else if (def.id === 'consensus') reasons[def.id] = !ticket ? 'No Analyst Ticket data' : `Ticket ${ticket.action} (Conf ${ticket.conf}/100, need ≥60 & range <85%)`;
+        return;
+      }
       const pick = pickBotStrike(oc, sig.side, def.strikeMode);
-      if (!pick) return;
+      if (!pick) { reasons[def.id] = `Signal ${sig.side}, but no valid live option LTP found`; return; }
       const slip = Math.max(0.25, round2(pick.ltp * 0.005));
       const fillEntry = round2(pick.ltp + slip);
       const qty = lotSz; // Fair fixed 1-lot per bot!
       const realized = bots.closed.filter(t => t.botId === def.id).reduce((s, t) => s + t.pnl, 0);
       const cash = bots.capital + realized;
-      if (fillEntry * qty > cash) return; // Respect ₹50K capital limit!
+      if (fillEntry * qty > cash) { reasons[def.id] = `Need ₹${Math.round(fillEntry * qty)} > cash ₹${Math.round(cash)}`; return; }
       bots.open[def.id] = {
         botId: def.id, botName: def.name,
         date: today, time: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
@@ -4607,10 +4621,12 @@
         entryCharges: estimateFnOCharges('BUY', qty, fillEntry),
         why: sig.why
       };
+      reasons[def.id] = `ENTERED ${sig.side} ${pick.strike} @ ₹${fillEntry} (${sig.why})`;
       entered++;
     });
+    ui.botLastEval = { at: new Date().toISOString(), entered, exited, updated, reasons, ignoreClock: !!ignoreClock };
     if (entered || exited || updated) saveState(null, !(entered || exited));
-    return { entered, exited, updated };
+    return { entered, exited, updated, reasons };
   }
   function getBotLeaderboard() {
     const bots = ensureBotsState();
@@ -4913,6 +4929,17 @@
           </div>
         </div>
         <div class="chart-box sm" style="margin-bottom:14px"><canvas id="botLeaderChart"></canvas></div>
+        ${(function () {
+          const ev = ui.botLastEval;
+          if (!ev || !ev.reasons) return '';
+          return `<div class="ins-item" style="margin-bottom:12px;flex-direction:column;align-items:stretch;gap:6px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:.78rem"><i class="fas fa-stethoscope txt-amber"></i> Last ${ev.ignoreClock ? 'Test-Run' : 'Bot Check'} (${new Date(ev.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})</b>
+              <span class="tag ${ev.entered ? 'win' : 'amber'}" style="font-size:.58rem">${ev.entered} entered · ${ev.exited} exited · ${ev.updated} repriced</span>
+            </div>
+            <div style="display:grid;gap:3px;font-size:.71rem">${BOT_DEFS.map(d => `<div><b>${esc(d.name)}:</b> <span class="${String(ev.reasons[d.id] || '').indexOf('ENTERED') === 0 ? 'txt-win' : 'txt-dim'}">${esc(ev.reasons[d.id] || '—')}</span></div>`).join('')}</div>
+          </div>`;
+        })()}
         <div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Rank / Trader</th><th style="text-align:right">Equity</th><th style="text-align:right">Net P&amp;L</th><th style="text-align:right">ROI %</th><th style="text-align:right">Win Rate</th><th style="text-align:right">Open MTM</th><th>Status</th><th>Active</th></tr></thead>
           <tbody>${lb.map((r, i) => `<tr class="${r.isYou ? 'atm-row' : ''}">
