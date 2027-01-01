@@ -3737,12 +3737,14 @@
     const mid = (dayH > dayL) ? round2((dayH + dayL) / 2) : curLtp;
 
     const sweeps = [];
-    // 1) Scan latest 6 candles for running Day High / Day Low or PDH / PDL sweep + rejection wick
+    // 1) Scan latest 14 candles for BOTH 1-candle wick rejects AND 2-candle sweep-then-close-back reversals!
     if (candles.length >= 4) {
-      const startScan = Math.max(2, candles.length - 6);
+      const startScan = Math.max(2, candles.length - 14);
       for (let i = startScan; i < candles.length; i++) {
         const c = candles[i];
-        const prior = candles.slice(Math.max(0, i - 16), i);
+        const cp = candles[i - 1];
+        const prior = candles.slice(Math.max(0, i - 18), i - 1);
+        if (!prior.length) continue;
         const priorH = Math.max.apply(null, prior.map(x => x.h));
         const priorL = Math.min.apply(null, prior.map(x => x.l));
         const range = Math.max(0.1, c.h - c.l);
@@ -3750,30 +3752,38 @@
         const upWick = c.h - Math.max(c.o, c.c);
         const dnWick = Math.min(c.o, c.c) - c.l;
 
-        // Day High / PDH Liquidity Grab -> Reverse PE Buy
-        const refHigh = (pdh && Math.abs(c.h - pdh) < 40 && c.h > pdh) ? pdh : priorH;
+        // Day High / PDH Liquidity Grab -> Reverse PE Buy (1-candle reject OR 2-candle engulf back below)
+        const refHigh = (pdh && Math.abs(Math.max(c.h, cp.h) - pdh) < 45 && Math.max(c.h, cp.h) > pdh) ? pdh : priorH;
         const refHighLbl = (pdh && refHigh === pdh) ? 'PDH' : 'Day High';
-        if (c.h > refHigh + 2 && c.c < refHigh && upWick >= range * 0.38 && upWick >= body * 0.9) {
+        const oneBarHighGrab = (c.h > refHigh + 2 && c.c < refHigh && upWick >= range * 0.30 && upWick >= body * 0.65);
+        const twoBarHighGrab = (cp.h > refHigh + 2 && c.c < refHigh - 1 && c.c < c.o && cp.c >= refHigh - 2);
+        if (oneBarHighGrab || twoBarHighGrab) {
+          const extH = Math.max(c.h, twoBarHighGrab ? cp.h : c.h);
           sweeps.push({
             type: 'HIGH_SWEEP', side: 'PE', idx: i, ts: c.ts || '',
-            sweptLvl: round2(refHigh), sweptLbl: refHighLbl, extreme: round2(c.h),
-            wickPts: round2(upWick), spotSl: round2(c.h + 6),
+            sweptLvl: round2(refHigh), sweptLbl: refHighLbl, extreme: round2(extH),
+            wickPts: round2(twoBarHighGrab ? (extH - c.c) : upWick), spotSl: round2(extH + 6),
             t1: vwap && vwap < c.c - 10 ? round2(vwap) : mid,
             t2: round2(dayL),
-            note: `${refHighLbl} (${Math.round(refHigh)}) grabbed to ${Math.round(c.h)} (${Math.round(upWick)}p wick) & rejected → Reverse PE!`
+            mode: twoBarHighGrab ? '2-bar' : '1-bar',
+            note: `${refHighLbl} (${Math.round(refHigh)}) grabbed to ${Math.round(extH)} (${twoBarHighGrab ? '2-bar reclaim down' : Math.round(upWick) + 'p wick'}) → Reverse PE!`
           });
         }
-        // Day Low / PDL Liquidity Grab -> Reverse CE Buy
-        const refLow = (pdl && Math.abs(c.l - pdl) < 40 && c.l < pdl) ? pdl : priorL;
+        // Day Low / PDL Liquidity Grab -> Reverse CE Buy (1-candle reject OR 2-candle reclaim back above)
+        const refLow = (pdl && Math.abs(Math.min(c.l, cp.l) - pdl) < 45 && Math.min(c.l, cp.l) < pdl) ? pdl : priorL;
         const refLowLbl = (pdl && refLow === pdl) ? 'PDL' : 'Day Low';
-        if (c.l < refLow - 2 && c.c > refLow && dnWick >= range * 0.38 && dnWick >= body * 0.9) {
+        const oneBarLowGrab = (c.l < refLow - 2 && c.c > refLow && dnWick >= range * 0.30 && dnWick >= body * 0.65);
+        const twoBarLowGrab = (cp.l < refLow - 2 && c.c > refLow + 1 && c.c > c.o && cp.c <= refLow + 2);
+        if (oneBarLowGrab || twoBarLowGrab) {
+          const extL = Math.min(c.l, twoBarLowGrab ? cp.l : c.l);
           sweeps.push({
             type: 'LOW_SWEEP', side: 'CE', idx: i, ts: c.ts || '',
-            sweptLvl: round2(refLow), sweptLbl: refLowLbl, extreme: round2(c.l),
-            wickPts: round2(dnWick), spotSl: round2(c.l - 6),
+            sweptLvl: round2(refLow), sweptLbl: refLowLbl, extreme: round2(extL),
+            wickPts: round2(twoBarLowGrab ? (c.c - extL) : dnWick), spotSl: round2(extL - 6),
             t1: vwap && vwap > c.c + 10 ? round2(vwap) : mid,
             t2: round2(dayH),
-            note: `${refLowLbl} (${Math.round(refLow)}) grabbed to ${Math.round(c.l)} (${Math.round(dnWick)}p wick) & reclaimed → Reverse CE!`
+            mode: twoBarLowGrab ? '2-bar' : '1-bar',
+            note: `${refLowLbl} (${Math.round(refLow)}) grabbed to ${Math.round(extL)} (${twoBarLowGrab ? '2-bar reclaim up' : Math.round(dnWick) + 'p wick'}) → Reverse CE!`
           });
         }
       }
@@ -4227,7 +4237,7 @@
                     <div><span>Wick Grab</span><b class="tabular txt-amber">${a.wickPts} pts</b></div>
                     <div><span>Spot SL</span><b class="tabular txt-loss">${a.spotSl}</b></div>
                     <div><span>Rev Target</span><b class="tabular txt-win">${a.t1} / ${a.t2}</b></div>
-                  </div>` : `<div class="txt-dim" style="font-size:.73rem">No Day High / Day Low sweep-and-reject wick in the last 6 candles yet. Bot #7 (<b>Day H/L Sweep</b>) waits patiently for stop-hunt grabs before reversing.</div>`}
+                  </div>` : `<div class="txt-dim" style="font-size:.73rem">No 1-bar wick reject or 2-bar sweep-and-close-back grab of Day H/L or PDH/PDL in the last 14 candles. Bot #7 waits for liquidity grabs before reversing.</div>`}
               </div>`;
             })()}
             ${allZones.length ? `<div class="tbl-wrap"><table class="tbl">
@@ -5109,7 +5119,7 @@
         else if (def.id === 'trap_fade') reasons[def.id] = 'No Bearish Trap / Distribution / Absorption right now';
         else if (def.id === 'consensus') reasons[def.id] = !ticket ? 'No Analyst Ticket data' : `Ticket ${ticket.action} (Conf ${ticket.conf}/100, need ≥60 & range <85%)`;
         else if (def.id === 'smc_sniper') { const _s = analyzeSmc15m(mp); reasons[def.id] = !_s ? 'Need 5+ candles (deploy app-script.gs v25)' : `No active trap/FVG retest (${_s.structure})`; }
-        else if (def.id === 'hl_sweep') { const _h = analyzeDayHLSweep(mp); reasons[def.id] = !_h ? 'No live Spot/candle data' : `No Day H/L sweep wick (DH ${_h.distHigh != null ? Math.round(_h.distHigh) + 'p' : '—'} · DL ${_h.distLow != null ? Math.round(_h.distLow) + 'p' : '—'})`; }
+        else if (def.id === 'hl_sweep') { const _h = analyzeDayHLSweep(mp); reasons[def.id] = !_h ? 'No live Spot/candle data' : `No 1-bar/2-bar H/L sweep in last 14 bars (DH ${Math.round(_h.dayH || 0)}, ${_h.distHigh != null ? Math.round(_h.distHigh) + 'p away' : '—'} · DL ${Math.round(_h.dayL || 0)}, ${_h.distLow != null ? Math.round(_h.distLow) + 'p away' : '—'} · PDH ${_h.pdh ? Math.round(_h.pdh) : '—'})`; }
         return;
       }
       const pick = pickBotStrike(oc, sig.side, def.strikeMode);
@@ -6506,7 +6516,7 @@
                     <div><span>Wick Grab</span><b class="tabular txt-amber">${a.wickPts} pts</b></div>
                     <div><span>Spot SL</span><b class="tabular txt-loss">${a.spotSl}</b></div>
                     <div><span>Rev Target</span><b class="tabular txt-win">${a.t1} / ${a.t2}</b></div>
-                  </div>` : `<div class="txt-dim" style="font-size:.73rem">No Day High / Day Low sweep-and-reject wick in the last 6 candles yet. Bot #7 (<b>Day H/L Sweep</b>) waits patiently for stop-hunt grabs before reversing.</div>`}
+                  </div>` : `<div class="txt-dim" style="font-size:.73rem">No 1-bar wick reject or 2-bar sweep-and-close-back grab of Day H/L or PDH/PDL in the last 14 candles. Bot #7 waits for liquidity grabs before reversing.</div>`}
               </div>`;
             })()}
           </div>
