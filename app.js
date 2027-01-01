@@ -3452,12 +3452,12 @@
     } else if (!k.configured || k.editSetup) {
       bodyHtml = `${totpHelp}
         <p class="txt-dim" style="font-size:.73rem;margin-bottom:10px">Stored privately in your own Apps Script <code>Script Properties</code>. TradeKeep uses <b>read-only</b> tradebook endpoints only — never places orders.</p>
-        <div class="fg"><label>Kotak Neo Access Token <span class="hint">From Neo → Invest → Trade API → API Dashboard</span></label><input id="kn_token" type="password" placeholder="Paste API Dashboard access token" autocomplete="off"></div>
+        <div class="fg"><label>Kotak Neo Access Token <span class="hint">From Neo → Invest → Trade API → API Dashboard</span></label><input id="kn_token" type="password" placeholder="Paste API Dashboard access token" autocomplete="new-password" data-lpignore="true"></div>
         <div class="frow">
           <div class="fg"><label>Registered Mobile</label><input id="kn_mob" placeholder="+9198XXXXXXXX" value=""></div>
           <div class="fg"><label>UCC (Client Code)</label><input id="kn_ucc" placeholder="e.g. X1Y2Z"></div>
         </div>
-        <div class="fg"><label>6-Digit Trading MPIN</label><input id="kn_mpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="off"></div>
+        <div class="fg"><label>6-Digit Trading MPIN</label><input id="kn_mpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="new-password" data-lpignore="true"></div>
         <div class="modal-foot" style="justify-content:${k.configured ? 'space-between' : 'flex-end'}">
           ${k.configured ? '<button type="button" class="btn" onclick="TK.cancelKotakEdit()">Back</button>' : '<button type="button" class="btn" onclick="TK.closeModal()">Cancel</button>'}
           <button type="button" class="btn prim" onclick="TK.saveKotakConfig()"><i class="fas fa-shield-halved"></i> Save Securely</button>
@@ -3731,6 +3731,7 @@
       const ucc = (document.getElementById('kn_ucc')?.value || '').trim();
       const mpin = (document.getElementById('kn_mpin')?.value || '').trim();
       if (!accessToken || !mobile || !ucc || !mpin) { renderKotakModal('Please fill in all 4 fields.'); return; }
+      if (!/^\d{6}$/.test(mpin)) { renderKotakModal('MPIN must be exactly 6 digits (numbers only).'); return; }
       try {
         const res = await TK_API.kotakSaveConfig({ accessToken, mobile, ucc, mpin });
         if (!res || !res.success) { renderKotakModal((res && res.error) || 'Failed to save credentials.'); return; }
