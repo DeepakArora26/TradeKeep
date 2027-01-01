@@ -1951,8 +1951,37 @@
     });
   }
   function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
-  function nav(view) {
+  const VALID_VIEWS = ['home', 'market', 'movers', 'calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'];
+  function getRouteFromHash() {
+    try {
+      const h = String(window.location.hash || '').replace(/^#\/?/, '').trim();
+      if (h) {
+        const parts = h.split('/');
+        const v = parts[0].toLowerCase();
+        const sub = (parts[1] || '').toUpperCase();
+        if (VALID_VIEWS.includes(v)) return { view: v, sub: (sub === 'NIFTY' || sub === 'BANKNIFTY') ? sub : '' };
+      }
+      const saved = localStorage.getItem('tk_last_view') || '';
+      if (VALID_VIEWS.includes(saved)) return { view: saved, sub: '' };
+    } catch (e) {}
+    return { view: 'home', sub: '' };
+  }
+  function syncRouteHash(view, sub, replaceOnly) {
+    try {
+      const target = '#' + view + (sub ? '/' + sub : '');
+      localStorage.setItem('tk_last_view', view);
+      if (window.location.hash !== target) {
+        if (replaceOnly && window.history && window.history.replaceState) window.history.replaceState(null, '', target);
+        else if (window.history && window.history.pushState) window.history.pushState(null, '', target);
+        else window.location.hash = target;
+      }
+    } catch (e) {}
+  }
+  function nav(view, opts) {
+    if (!VALID_VIEWS.includes(view)) view = 'home';
     ui.view = view; ui.search = '';
+    const sub = (view === 'market') ? (ui.market.underlying || 'NIFTY') : (view === 'movers') ? (ui.movers.index || 'NIFTY') : '';
+    if (!opts || !opts.fromHash) syncRouteHash(view, sub, !!(opts && opts.replace));
     const sInp = document.getElementById('globalSearch'); if (sInp && document.activeElement !== sInp) sInp.value = '';
     destroyCharts(); renderRail(); syncBnav();
     const root = document.getElementById('viewRoot');
@@ -5583,10 +5612,10 @@
     refreshLiveNow: async () => { await refreshKotakPositions(false); await syncKotakTrades(true); },
     fetchMarketPulse,
     fillPlanFromPulse,
-    setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
+    setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); syncRouteHash('market', u, true); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
     toggleMarketAuto: v => { ui.market.auto15m = !!v; try { localStorage.setItem('tk_market_auto15m', v ? '1' : '0'); } catch (e) {} toast(v ? 'Auto 15m ON (clock-aligned to :00/:15/:30/:45 IST, saved across refreshes!)' : 'Auto 15m OFF', 'xp'); if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); },
     fetchIndexMovers,
-    setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
+    setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; syncRouteHash('movers', idx, true); renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversFilter: f => { ui.movers.filter = f; renderIndexMovers(document.getElementById('viewRoot')); },
     sortPdTables: col => {
       if (ui.movers.pdSortCol === col) ui.movers.pdSortDir = ui.movers.pdSortDir === 'desc' ? 'asc' : 'desc';
@@ -5912,7 +5941,16 @@
   }, 60 * 1000);
 
   if (state.theme === 'light') document.body.classList.add('light');
-  nav('home'); refreshSyncBadge();
+  const _initRoute = getRouteFromHash();
+  if (_initRoute.view === 'market' && _initRoute.sub) ui.market.underlying = _initRoute.sub;
+  if (_initRoute.view === 'movers' && _initRoute.sub) ui.movers.index = _initRoute.sub;
+  window.addEventListener('hashchange', () => {
+    const r = getRouteFromHash();
+    if (r.view === 'market' && r.sub) ui.market.underlying = r.sub;
+    if (r.view === 'movers' && r.sub) ui.movers.index = r.sub;
+    if (r.view !== ui.view) nav(r.view, { fromHash: true });
+  });
+  nav(_initRoute.view, { replace: true }); refreshSyncBadge();
   // Silent weekly NSE holiday refresh via Apps Script (never blocks boot)
   if (isCloudConfigured() && navigator.onLine !== false) {
     const _lastHolTry = Number(localStorage.getItem(HOL_AUTO_KEY) || '0');
