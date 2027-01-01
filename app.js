@@ -150,7 +150,7 @@
     charts: {},
     holYear: new Date().getFullYear(),
     holFetching: false,
-    market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: false },
+    market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: (function(){ try { return localStorage.getItem('tk_market_auto15m') === '1'; } catch (e) { return false; } })(), lastAutoSlot: '' },
     movers: { loading: false, data: null, err: '', index: 'NIFTY', mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
     kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
@@ -2141,6 +2141,25 @@
     if (a >= 1e3) return (v / 1e3).toFixed(1) + ' K';
     return String(Math.round(v));
   }
+  function mergePcrHistory(a, b) {
+    const map = {};
+    (Array.isArray(a) ? a : []).forEach(h => { if (h && h.slot) map[h.slot] = h; });
+    (Array.isArray(b) ? b : []).forEach(h => { if (h && h.slot) map[h.slot] = h; });
+    return Object.keys(map).sort().map(k => map[k]).slice(-32);
+  }
+  function getIstSlotNow() {
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const mins = ist.getHours() * 60 + ist.getMinutes();
+    const b = Math.floor(mins / 15) * 15;
+    const nxt = b + 15;
+    return {
+      iso: localDay(ist),
+      slot: `${String(Math.floor(b / 60)).padStart(2, '0')}:${String(b % 60).padStart(2, '0')}`,
+      nextSlot: `${String(Math.floor(nxt / 60) % 24).padStart(2, '0')}:${String(nxt % 60).padStart(2, '0')}`,
+      secIntoSlot: (mins - b) * 60 + ist.getSeconds()
+    };
+  }
   function classifyPcrMove(cur, prev) {
     if (!prev) return { label: 'Opening', cls: '' };
     const dp = round2(cur.pcrOi - prev.pcrOi);
@@ -2425,12 +2444,18 @@
       saveMpCache(res.underlying || ui.market.underlying || 'NIFTY', res);
       if (Array.isArray(res.history) && res.history.length) {
         if (!state.pcrHistory) state.pcrHistory = {};
-        state.pcrHistory[res.date] = res.history;
-        // Keep only last 5 days locally
+        const hKey = `${res.underlying || 'NIFTY'}_${res.date}`;
+        const existing = state.pcrHistory[hKey] || (res.underlying === 'NIFTY' ? state.pcrHistory[res.date] : []) || [];
+        const merged = mergePcrHistory(existing, res.history);
+        state.pcrHistory[hKey] = merged;
+        res.history = merged;
+        saveMpCache(res.underlying || ui.market.underlying || 'NIFTY', res);
+        // Keep only last 10 keys locally
         const keys = Object.keys(state.pcrHistory).sort();
-        while (keys.length > 5) delete state.pcrHistory[keys.shift()];
+        while (keys.length > 10) delete state.pcrHistory[keys.shift()];
         saveState();
       }
+      ui.market.lastAutoSlot = res.slot || '';
       if (!silent) toast(`${res.underlying} Pulse updated (${res.slot})!`, 'win');
       return true;
     } catch (e) {
@@ -3113,7 +3138,10 @@
     const mp = ui.market.data;
     const oc = mp && mp.optionChain;
     const spot = (mp && mp.spot) || {};
-    const hist = ((mp && mp.history) || (state.pcrHistory && state.pcrHistory[today]) || []).slice().sort((a, b) => a.slot.localeCompare(b.slot));
+    const u = ui.market.underlying || 'NIFTY';
+    const localHist = (state.pcrHistory && (state.pcrHistory[`${u}_${today}`] || (u === 'NIFTY' ? state.pcrHistory[today] : null))) || [];
+    const hist = mergePcrHistory(localHist, (mp && mp.history) || []);
+    const slNow = getIstSlotNow();
     const cur = hist[hist.length - 1] || null;
     const prev = hist.length >= 2 ? hist[hist.length - 2] : null;
     const first = hist.length ? hist[0] : null;
@@ -3291,8 +3319,8 @@
 
       <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
-          <div class="sec-h" style="margin-top:0"><h2>15-Min PCR vs ${esc(ui.market.underlying)} Spot</h2><span class="tag">${hist.length} bar(s)</span></div>
-          ${hist.length ? `<div class="chart-box sm"><canvas id="pcrChart"></canvas></div>` : `<div class="empty" style="padding:26px"><p>Each 15-min snapshot builds your intraday PCR curve here.</p></div>`}
+          <div class="sec-h" style="margin-top:0"><h2>15-Min PCR vs ${esc(ui.market.underlying)} Spot</h2><span class="tag">${hist.length} bar(s) · Next ${esc(slNow.nextSlot)}</span></div>
+          ${hist.length ? `<div class="chart-box sm"><canvas id="pcrChart"></canvas></div><div class="txt-dim" style="font-size:.66rem;margin-top:5px">1 entry per 15m IST slot (refreshes inside <b>${esc(slNow.slot)}</b> update that bar). ${ui.market.auto15m ? '<b>Auto 15m ON</b> (logs at slot rollover while tab is open).' : 'Turn <b>Auto 15m ON</b> or run <code>setupPcr15MinTrigger()</code> for background logging.'}</div>` : `<div class="empty" style="padding:26px"><p>Each 15-min snapshot builds your intraday PCR curve here.</p></div>`}
         </div>
         <div class="card">
           <div class="sec-h" style="margin-top:0"><h2>ATM Straddle Decay (Theta Watch)</h2><span class="tag">${oc && oc.atmStraddle ? '±' + Math.round(oc.atmStraddle) + 'p' : '—'}</span></div>
@@ -5460,7 +5488,7 @@
     fetchMarketPulse,
     fillPlanFromPulse,
     setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
-    toggleMarketAuto: v => { ui.market.auto15m = !!v; toast(v ? 'Auto-fetching PCR every 15 min!' : 'Auto 15m OFF', 'xp'); },
+    toggleMarketAuto: v => { ui.market.auto15m = !!v; try { localStorage.setItem('tk_market_auto15m', v ? '1' : '0'); } catch (e) {} toast(v ? 'Auto 15m ON (clock-aligned to :00/:15/:30/:45 IST, saved across refreshes!)' : 'Auto 15m OFF', 'xp'); if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); },
     fetchIndexMovers,
     setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversFilter: f => { ui.movers.filter = f; renderIndexMovers(document.getElementById('viewRoot')); },
@@ -5769,9 +5797,13 @@
   }, 120000);
   setInterval(() => {
     if (ui.market.auto15m && isCloudConfigured() && TK_API.token && document.visibilityState === 'visible' && navigator.onLine !== false && isMarketHoursIST()) {
-      fetchMarketPulse(true);
+      const s = getIstSlotNow();
+      if (s.slot !== ui.market.lastAutoSlot && s.secIntoSlot >= 20) {
+        ui.market.lastAutoSlot = s.slot;
+        fetchMarketPulse(true);
+      }
     }
-  }, 15 * 60 * 1000);
+  }, 60 * 1000);
 
   if (state.theme === 'light') document.body.classList.add('light');
   nav('home'); refreshSyncBadge();
