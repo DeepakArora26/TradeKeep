@@ -2616,6 +2616,10 @@
         if (!silent) toast(msg, 'loss');
         return false;
       }
+      if (res.warnings && res.warnings.length) {
+        const hw = res.warnings.find(w => /candle|historical/i.test(w));
+        ui.market.fvgErr = hw || '';
+      } else ui.market.fvgErr = '';
       ui.market.data = res;
       saveMpCache(res.underlying || ui.market.underlying || 'NIFTY', res);
       if (Array.isArray(res.history) && res.history.length) {
@@ -4065,7 +4069,7 @@
                 <td class="txt-dim tabular"><small>${esc((z.ts || '').slice(5, 16).replace('T', ' '))}</small></td>
               </tr>`).join('')}</tbody>
             </table></div>` : `<div class="txt-dim" style="font-size:.75rem">No unmitigated FVGs (min ${fv ? fv.minGap : 8} pts) on the current <b>${esc(tf)}</b> chart.</div>`}
-          ` : `<div class="empty" style="padding:20px"><p>Deploy <b>app-script.gs v25</b> and click a timeframe chip (<b>5m / 15m / 1h / 1D</b>) or <b>Fetch Live Pulse</b> to draw real candlesticks with shaded Bullish (green) &amp; Bearish (red) FVG zones.</p></div>`}
+          ` : `<div class="empty" style="padding:20px">${ui.market.fvgErr ? `<p class="txt-loss" style="font-weight:700;margin-bottom:6px">${esc(ui.market.fvgErr)}</p><p class="txt-dim" style="font-size:.73rem">Share this exact message so I can fix the Kotak historical endpoint immediately.</p>` : `<p>Deploy <b>app-script.gs v25</b> and click a timeframe chip (<b>5m / 15m / 1h / 1D</b>) or <b>Fetch Live Pulse</b> to draw real candlesticks with shaded Bullish (green) &amp; Bearish (red) FVG zones.</p>`}</div>`}
         </div>`;
       })()}
       ${oc && oc.chain && oc.chain.length ? `
@@ -7301,15 +7305,22 @@
       try { localStorage.setItem('tk_fvg_tf', tf); } catch (e) {}
       if (!isCloudConfigured() || !TK_API.token) { toast('Connect Cloud Sync first (app-script.gs v25).', 'loss'); return; }
       ui.market.fvgLoading = true;
+      ui.market.fvgErr = '';
       renderMarketPulse(document.getElementById('viewRoot'));
       try {
         const res = await TK_API.kotakFvgCandles(ui.market.underlying || 'NIFTY', tf);
-        if (!res || !res.success || !res.technicals) { toast((res && res.error) || `Could not load ${tf} candles (deploy app-script.gs v25).`, 'loss'); return; }
+        if (!res || !res.success || !res.technicals) {
+          const msg = (res && res.error) || `Could not load ${tf} candles (check ?action=ping is version 25).`;
+          ui.market.fvgErr = msg;
+          toast(msg, 'loss');
+          return;
+        }
         if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY') || { success: true, underlying: ui.market.underlying || 'NIFTY', date: localDay(), slot: '—', spot: {}, history: [] };
         ui.market.data.technicals = res.technicals;
+        ui.market.fvgErr = '';
         saveMpCache(ui.market.underlying || 'NIFTY', ui.market.data);
         toast(`Loaded ${tf} candles & FVGs!`, 'win');
-      } catch (e) { toast(e.message || 'Candle fetch error', 'loss'); }
+      } catch (e) { ui.market.fvgErr = e.message || 'Candle fetch error'; toast(ui.market.fvgErr, 'loss'); }
       finally { ui.market.fvgLoading = false; if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); }
     },
     toggleMarketAuto: v => { ui.market.auto15m = !!v; try { localStorage.setItem('tk_market_auto15m', v ? '1' : '0'); } catch (e) {} toast(v ? 'Auto 15m ON (clock-aligned to :00/:15/:30/:45 IST, saved across refreshes!)' : 'Auto 15m OFF', 'xp'); if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); },
