@@ -338,9 +338,9 @@
     const prefix = String(year) + '-';
     const map = getHolidayMap();
     return Object.keys(map)
-      .filter(iso => iso.startsWith(prefix) && isWeekday(iso))
-      .sort()
-      .map(iso => ({ date: iso, name: map[iso] || 'Market Holiday' }));
+        .filter(iso => iso.startsWith(prefix) && isWeekday(iso))
+        .sort()
+        .map(iso => ({ date: iso, name: map[iso] || 'Market Holiday' }));
   }
   function countWeekdays(startDate, endDate) {
     const s = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
@@ -619,7 +619,7 @@
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
     kotakMarketPulse(underlying, interval) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY', interval: interval || '15min' }, null, 30000); },
     kotakFvgCandles(underlying, interval) { return this.call('kotakFvgCandles', { underlying: underlying || 'NIFTY', interval: interval || '15min' }, null, 20000); },
-    kotakBacktestCandles(underlying, interval, days) { return this.call('kotakBacktestCandles', { underlying: underlying || 'NIFTY', interval: interval || '15min', days: Number(days) || 60 }, null, 45000); },
+    kotakBacktestCandles(underlying, interval, days, endDate) { return this.call('kotakBacktestCandles', Object.assign({ underlying: underlying || 'NIFTY', interval: interval || '15min', days: Number(days) || 60 }, endDate ? { endDate } : {}), null, 45000); },
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
     kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 25000); },
     kotakRefreshMaster() { return this.call('kotakRefreshMaster', null, {}, 25000); },
@@ -723,11 +723,11 @@
     const trades = [], ruleLogs = {};
     const manifest = data.tk_months ? (typeof data.tk_months === 'string' ? JSON.parse(data.tk_months) : data.tk_months) : null;
     const tKeys = manifest && Array.isArray(manifest.trades)
-      ? manifest.trades.map(ym => 'tk_trades_' + ym)
-      : Array.from(new Set(Object.keys(data).filter(k => k.startsWith('tk_trades_')).map(k => k.replace(/__p\d+$/, ''))));
+        ? manifest.trades.map(ym => 'tk_trades_' + ym)
+        : Array.from(new Set(Object.keys(data).filter(k => k.startsWith('tk_trades_')).map(k => k.replace(/__p\d+$/, ''))));
     const lKeys = manifest && Array.isArray(manifest.logs)
-      ? manifest.logs.map(ym => 'tk_logs_' + ym)
-      : Array.from(new Set(Object.keys(data).filter(k => k.startsWith('tk_logs_')).map(k => k.replace(/__p\d+$/, ''))));
+        ? manifest.logs.map(ym => 'tk_logs_' + ym)
+        : Array.from(new Set(Object.keys(data).filter(k => k.startsWith('tk_logs_')).map(k => k.replace(/__p\d+$/, ''))));
     tKeys.forEach(k => {
       const raw = getSharded(data, shards, k);
       if (!raw) return;
@@ -1136,8 +1136,8 @@
         const first = run[0];
         const avgExit = totalQty ? run.reduce((s, x) => s + (Number(x.exit) || 0) * (Number(x.qty) || 0), 0) / totalQty : first.exit;
         const noAvgNet = (first.entry > 0 && avgExit > 0)
-          ? round2((avgExit - first.entry) * first.qty * dir - (first.charges || 0))
-          : round2(first.pnl);
+            ? round2((avgExit - first.entry) * first.qty * dir - (first.charges || 0))
+            : round2(first.pnl);
         const slPts = Math.max(10, Math.round(Math.abs(avgDrop) || 15));
         const hardSlNet = round2(-slPts * first.qty - (first.charges || 0));
         const addQty = Math.max(0, totalQty - first.qty);
@@ -2196,10 +2196,10 @@
       </section>
 
       ${(function () {
-        const dp = getDayPlanStatus(today);
-        const totalPlans = Object.keys(state.prePlans || {}).filter(d => { const p = state.prePlans[d]; return p && (p.direction || p.bias || p.levels || p.focus); }).length;
-        if (!dp) {
-          return `<div class="pm-card empty-pm">
+      const dp = getDayPlanStatus(today);
+      const totalPlans = Object.keys(state.prePlans || {}).filter(d => { const p = state.prePlans[d]; return p && (p.direction || p.bias || p.levels || p.focus); }).length;
+      if (!dp) {
+        return `<div class="pm-card empty-pm">
             <div style="display:flex;align-items:center;gap:12px;min-width:0">
               <span class="ico sm amber"><i class="fas fa-compass"></i></span>
               <div style="min-width:0"><b style="font-size:.86rem">Today’s Pre-Market Game Plan not set</b><div class="txt-dim" style="font-size:.73rem">Lock your bias, S/R levels &amp; A+ setup before trading — TradeKeep validates every trade against it.</div></div>
@@ -2209,12 +2209,12 @@
               <button type="button" class="btn sm prim" onclick="TK.openPreMarketModal('${today}')"><i class="fas fa-plus"></i> Set Game Plan</button>
             </div>
           </div>`;
-        }
-        const meta = getPmMeta(dp.dir);
-        const complianceTag = dp.against > 0
+      }
+      const meta = getPmMeta(dp.dir);
+      const complianceTag = dp.against > 0
           ? `<span class="tag loss"><i class="fas fa-triangle-exclamation"></i> ${dp.against} vs plan</span>`
           : (dp.aligned > 0 ? `<span class="tag win"><i class="fas fa-circle-check"></i> ${dp.aligned}/${dp.total} aligned</span>` : `<span class="tag">0 trades yet</span>`);
-        return `<div class="pm-card ${dp.against > 0 ? 'is-bad' : (meta ? 'dir-' + meta.id.toLowerCase() : '')}">
+      return `<div class="pm-card ${dp.against > 0 ? 'is-bad' : (meta ? 'dir-' + meta.id.toLowerCase() : '')}">
           <div class="pm-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="ico sm ${meta ? meta.cls : 'accent'}"><i class="fas ${meta ? meta.ico : 'fa-compass'}"></i></span>
@@ -2234,7 +2234,7 @@
             <div><span>Plan Limits</span><b>${dp.plan.maxTrades ? dp.plan.maxTrades + ' trades' : state.settings.maxTradesPerDay + ' trades'} · ${fmtShortINR(dp.plan.maxLoss || state.settings.dailyMaxLoss)}</b></div>
           </div>
         </div>`;
-      })()}
+    })()}
 
       <div class="kpi-grid">
         <div class="kpi"><span class="ico ${s.net >= 0 ? 'win' : 'loss'}"><i class="fas fa-wallet"></i></span><div><div class="kpi-val tabular ${s.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(s.net)}</div><div class="kpi-lbl">Net P&amp;L (${ui.range})</div></div></div>
@@ -2259,8 +2259,8 @@
         ${recent.length ? `<div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Date &amp; Time</th><th>Symbol</th><th>Side / Type</th><th>Grade</th><th>Hold</th><th style="text-align:right">Net P&amp;L</th></tr></thead>
           <tbody>${recent.map(t => {
-            const hm = t.holdMins != null ? t.holdMins : calcHoldMins(t.time, t.exitTime);
-            return `<tr style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">
+      const hm = t.holdMins != null ? t.holdMins : calcHoldMins(t.time, t.exitTime);
+      return `<tr style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">
               <td class="tabular">${fmtDate(t.date)} <span class="txt-dim">${esc(t.time || '')}</span></td>
               <td><b>${esc(t.symbol)}</b> ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px" title="Has screenshot"></i>' : ''}</td>
               <td><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}">${esc(t.side || 'BUY')} ${esc(t.optType)}</span></td>
@@ -2268,7 +2268,7 @@
               <td class="tabular txt-dim">${hm != null ? hm + 'm' : '—'}</td>
               <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
             </tr>`;
-          }).join('')}</tbody></table></div>` : `<div class="empty"><i class="fas fa-chart-simple"></i><h3>No trades yet</h3><p>Log a trade or import an Excel/CSV sheet.</p></div>`}
+    }).join('')}</tbody></table></div>` : `<div class="empty"><i class="fas fa-chart-simple"></i><h3>No trades yet</h3><p>Log a trade or import an Excel/CSV sheet.</p></div>`}
       </div>`;
     drawEquityChart(filtered, curTarget);
   }
@@ -2491,8 +2491,8 @@
     }
 
     const bestMove = cf.bias === 'WAIT'
-      ? 'Stay flat / wait for a clean breakout beyond ORB or OI wall with matching ΔPCR.'
-      : `Look for a controlled <b>${cf.bias}</b> pullback entry (never chase) with pre-set SL. Prefer ${cf.picks[0] ? `${mp.underlying} ${cf.picks[0].strike} ${cf.bias}` : `ATM / 1-ITM ${cf.bias}`}.`;
+        ? 'Stay flat / wait for a clean breakout beyond ORB or OI wall with matching ΔPCR.'
+        : `Look for a controlled <b>${cf.bias}</b> pullback entry (never chase) with pre-set SL. Prefer ${cf.picks[0] ? `${mp.underlying} ${cf.picks[0].strike} ${cf.bias}` : `ATM / 1-ITM ${cf.bias}`}.`;
 
     return { headline, tone, timeLabel: curSlotStr, notes, avoids, triggers, bestMove };
   }
@@ -2567,8 +2567,8 @@
       const lot = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
       const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
       const wanted = bias === 'CE'
-        ? [{ label: 'Safer (1-ITM)', strike: oc.atmStrike - step }, { label: 'Standard (ATM)', strike: oc.atmStrike }, { label: 'Momentum (1-OTM)', strike: oc.atmStrike + step }]
-        : [{ label: 'Safer (1-ITM)', strike: oc.atmStrike + step }, { label: 'Standard (ATM)', strike: oc.atmStrike }, { label: 'Momentum (1-OTM)', strike: oc.atmStrike - step }];
+          ? [{ label: 'Safer (1-ITM)', strike: oc.atmStrike - step }, { label: 'Standard (ATM)', strike: oc.atmStrike }, { label: 'Momentum (1-OTM)', strike: oc.atmStrike + step }]
+          : [{ label: 'Safer (1-ITM)', strike: oc.atmStrike + step }, { label: 'Standard (ATM)', strike: oc.atmStrike }, { label: 'Momentum (1-OTM)', strike: oc.atmStrike - step }];
       wanted.forEach(w => {
         const row = oc.chain.find(r => r.strike === w.strike);
         if (!row) return;
@@ -3641,17 +3641,17 @@
     const nearBullFvg = (fvgs.bull && fvgs.bull[0]) || null;
     const nearBearFvg = (fvgs.bear && fvgs.bear[0]) || null;
     const ceZone = nearBullFvg ? { low: nearBullFvg.low, high: nearBullFvg.high, src: `Bull FVG (${nearBullFvg.status})` }
-      : bullOB ? { low: bullOB.low, high: bullOB.high, src: 'Bull Order Block' }
-      : pdl ? { low: round2(pdl - 12), high: round2(pdl + 12), src: 'PDL Bear-Trap Sweep Zone' }
-      : { low: round2(spot - 60), high: round2(spot - 30), src: 'Intraday Demand' };
+        : bullOB ? { low: bullOB.low, high: bullOB.high, src: 'Bull Order Block' }
+            : pdl ? { low: round2(pdl - 12), high: round2(pdl + 12), src: 'PDL Bear-Trap Sweep Zone' }
+                : { low: round2(spot - 60), high: round2(spot - 30), src: 'Intraday Demand' };
     const ceSl = round2(ceZone.low - 10);
     const ceT1 = round2(Math.max(spot + 45, (pdh && pdh > ceZone.high + 25) ? pdh : (lastSH ? lastSH.price : ceZone.high + 70)));
     const ceT2 = round2(ceT1 + Math.max(45, (ceT1 - ceZone.high) * 0.6));
 
     const peZone = nearBearFvg ? { low: nearBearFvg.low, high: nearBearFvg.high, src: `Bear FVG (${nearBearFvg.status})` }
-      : bearOB ? { low: bearOB.low, high: bearOB.high, src: 'Bear Order Block' }
-      : pdh ? { low: round2(pdh - 12), high: round2(pdh + 12), src: 'PDH Bull-Trap Sweep Zone' }
-      : { low: round2(spot + 30), high: round2(spot + 60), src: 'Intraday Supply' };
+        : bearOB ? { low: bearOB.low, high: bearOB.high, src: 'Bear Order Block' }
+            : pdh ? { low: round2(pdh - 12), high: round2(pdh + 12), src: 'PDH Bull-Trap Sweep Zone' }
+                : { low: round2(spot + 30), high: round2(spot + 60), src: 'Intraday Supply' };
     const peSl = round2(peZone.high + 10);
     const peT1 = round2(Math.min(spot - 45, (pdl && pdl < peZone.low - 25) ? pdl : (lastSL ? lastSL.price : peZone.low - 70)));
     const peT2 = round2(peT1 - Math.max(45, (peZone.low - peT1) * 0.6));
@@ -3690,9 +3690,157 @@
 
   let _tvChartInst = null;
   let _tvResizeObs = null;
+  let _tvSeries = null;
+  let _tvBars = [];
+  let _tvLoadingOlder = false;
+  let _tvLastRange = null;
+  let _tvReachedStart = {};
+  let _tvTfCache = {};
+  // Chart state kept across redraws, keyed by SYMBOL_timeframe
+  const _tvHist = {};      // every dated candle loaded so far
+  const _tvView = {};      // last viewport, anchored to a candle time
+  const _tvCursor = {};    // next older end date to request
+  const _tvRetryAt = {};   // back-off after a failed request
+  const _tvBusy = {};
+  let _tvKey = '', _tvApply = null;
+  const hasFullDate = c => /^\d{4}-\d{2}-\d{2}/.test(String((c && c.fullTs) || ''));
+
+  function rememberCandles(key, fresh) {
+    if (!fresh.length || !fresh.every(hasFullDate)) return fresh;
+    // Newest response wins for the same timestamp; older history is kept
+    _tvHist[key] = mergeOlderCandles(fresh, _tvHist[key] || []).merged;
+    return _tvHist[key];
+  }
+  let _tvMagnet = false;
+
   function destroyTvChart() {
     try { if (_tvResizeObs) { _tvResizeObs.disconnect(); _tvResizeObs = null; } } catch (e) {}
     try { if (_tvChartInst) { _tvChartInst.remove(); _tvChartInst = null; } } catch (e) {}
+    _tvSeries = null;
+    _tvApply = null;
+    _tvKey = '';
+  }
+
+  function calcEmaLine(bars, period) {
+    if (!bars || bars.length < period) return [];
+    const k = 2 / (period + 1);
+    let ema = bars[0].close;
+    const out = [];
+    for (let i = 0; i < bars.length; i++) {
+      ema = i === 0 ? bars[i].close : (bars[i].close * k + ema * (1 - k));
+      if (i >= period - 1) out.push({ time: bars[i].time, value: round2(ema) });
+    }
+    return out;
+  }
+
+  function calcVwapLine(bars) {
+    if (!bars || !bars.length) return [];
+    const out = [];
+    let curDay = '', pvSum = 0, vSum = 0, tpSum = 0, cnt = 0;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      const dayKey = new Date(b.time * 1000).toISOString().slice(0, 10);
+      if (dayKey !== curDay) { curDay = dayKey; pvSum = 0; vSum = 0; tpSum = 0; cnt = 0; }
+      const tp = (b.high + b.low + b.close) / 3;
+      const vol = Number(b.volume || 0);
+      tpSum += tp; cnt++;
+      if (vol > 0) { pvSum += tp * vol; vSum += vol; }
+      const vwap = vSum > 0 ? (pvSum / vSum) : (tpSum / cnt);
+      out.push({ time: b.time, value: round2(vwap) });
+    }
+    return out;
+  }
+
+  function formatTvEpochIst(sec, tf) {
+    try {
+      const d = new Date(sec * 1000);
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const mo = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getUTCMonth()];
+      if (tf === 'D') return `${dd} ${mo} ${d.getUTCFullYear()}`;
+      const hh = String(d.getUTCHours()).padStart(2, '0');
+      const mm = String(d.getUTCMinutes()).padStart(2, '0');
+      return `${dd} ${mo} ${hh}:${mm}`;
+    } catch (e) { return ''; }
+  }
+
+  function mergeOlderCandles(existing, older) {
+    const map = {};
+    const keyOf = c => (c.fullTs && String(c.fullTs).trim()) ? String(c.fullTs).trim() : String(c.ts || '');
+    (older || []).forEach(c => {
+      const rawTs = String(c.ts || '');
+      const fullTs = c.fullTs || (/\d{4}-\d{2}-\d{2}/.test(rawTs) ? rawTs : '');
+      const norm = {
+        ts: fullTs ? fullTs.slice(11, 16) : rawTs,
+        fullTs,
+        o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c), v: Math.round(Number(c.v) || 0)
+      };
+      const k = keyOf(norm);
+      if (k && !map[k]) map[k] = norm;
+    });
+    const prevCount = Object.keys(map).length;
+    (existing || []).forEach(c => {
+      const k = keyOf(c);
+      if (k) map[k] = c;
+    });
+    const merged = Object.values(map).sort((a, b) => String(a.fullTs || a.ts).localeCompare(String(b.fullTs || b.ts)));
+    return { merged, added: Math.max(0, merged.length - (existing || []).length), rawOlder: prevCount };
+  }
+
+  function setTvStatus(key, text) {
+    const pill = document.getElementById('tvLoadStatus');
+    if (pill && key === _tvKey) pill.textContent = text;
+  }
+
+  // "No data in this window" is different from a real failure
+  function isEmptyWindow(res) {
+    if (res && res.success) return !(res.candles || []).length;
+    const parts = String((res && res.error) || '').split(' · ').filter(Boolean);
+    return parts.length > 0 && parts.every(p => /: empty$|^No historical candles/.test(p));
+  }
+
+  async function loadOlderTvCandles(tf) {
+    const key = _tvKey;
+    const u = key.split('_')[0];
+    if (!key || _tvBusy[key] || _tvReachedStart[key] || Date.now() < (_tvRetryAt[key] || 0)) return;
+    if (!isCloudConfigured() || !TK_API.token) { setTvStatus(key, 'Sign in to Cloud Sync to load history'); return; }
+    const chunkDays = tf === '5min' ? 20 : tf === '10min' || tf === '15min' ? 45 : 60;
+    const shiftDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); };
+
+    _tvBusy[key] = true;
+    setTvStatus(key, `Loading older ${tf} bars…`);
+    try {
+      // Old cache without dates: fetch dated candles first
+      if (!_tvHist[key]) {
+        const fresh = await TK_API.kotakFvgCandles(u, tf);
+        const list = (fresh && fresh.technicals && fresh.technicals.recentCandles) || [];
+        if (!list.length || !list.every(hasFullDate)) throw new Error((fresh && fresh.error) || 'Candles have no dates');
+        rememberCandles(key, list);
+        if (key === _tvKey && _tvApply) _tvApply(_tvHist[key]);
+      }
+      // Try up to 3 windows so one empty gap does not end the history
+      for (let tries = 0; tries < 3; tries++) {
+        const end = _tvCursor[key] || shiftDay(_tvHist[key][0].fullTs.slice(0, 10), 1);
+        const res = await TK_API.kotakBacktestCandles(u, tf, chunkDays, end);
+        const empty = isEmptyWindow(res);
+        if (!empty && !(res && res.success)) throw new Error((res && res.error) || 'Request failed');
+        _tvCursor[key] = shiftDay(end, chunkDays + 1);
+        if (empty) continue;
+        const { merged, added } = mergeOlderCandles(_tvHist[key], res.candles);
+        if (added <= 0) continue;
+        _tvHist[key] = merged;
+        if (key === _tvKey && _tvApply) _tvApply(merged); // stale symbol/timeframe is only stored
+        setTvStatus(key, `${merged.length} bars · pan left for more`);
+        return;
+      }
+      _tvReachedStart[key] = true;
+      setTvStatus(key, `${_tvHist[key].length} bars · start reached`);
+      if (key === _tvKey && _tvChartInst) _tvChartInst.timeScale().applyOptions({ fixLeftEdge: true });
+    } catch (e) {
+      _tvRetryAt[key] = Date.now() + 15000;
+      setTvStatus(key, `Older bars failed: ${String(e.message || 'error').slice(0, 80)} · pan again in 15s`);
+    } finally {
+      _tvBusy[key] = false;
+    }
   }
   function parseCandleEpochIst(raw, fallbackDate, prevMins, dayState) {
     // Returns Unix seconds shifted so Lightweight Charts (UTC axis) displays EXACT IST clock time!
@@ -3713,8 +3861,8 @@
       // Treat exact wall-clock date/time as UTC directly for Lightweight Charts display (no double-shift!)
       const hasTz = /[Z+-]\d{2}:?\d{2}$|Z$/i.test(s);
       const epoch = hasTz
-        ? Math.floor(Date.parse(s) / 1000) + istShift
-        : Math.floor(Date.UTC(Number(dt.slice(0, 4)), Number(dt.slice(5, 7)) - 1, Number(dt.slice(8, 10)), hh, mm, ss) / 1000);
+          ? Math.floor(Date.parse(s) / 1000) + istShift
+          : Math.floor(Date.UTC(Number(dt.slice(0, 4)), Number(dt.slice(5, 7)) - 1, Number(dt.slice(8, 10)), hh, mm, ss) / 1000);
       return { t: epoch, mins: hh * 60 + mm };
     }
     // 3) HH:MM only (legacy cached candles before v27): walk backward across real day breaks
@@ -3770,6 +3918,7 @@
         high: Number(c.h),
         low: Number(c.l),
         close: Number(c.c),
+        volume: Math.round(Number(c.v) || 0),
         rawTs: c.ts || ''
       });
     }
@@ -3879,29 +4028,36 @@
     destroyTvChart();
     const wrap = document.getElementById('tvFvgChart');
     const tech = mp && mp.technicals;
-    const candles = tech && Array.isArray(tech.recentCandles) ? tech.recentCandles : [];
+    let candles = tech && Array.isArray(tech.recentCandles) ? tech.recentCandles : [];
     const fvgs = (tech && tech.fvgs) || { bull: [], bear: [] };
     if (!wrap || !candles.length) return;
     if (typeof LightweightCharts === 'undefined' || !LightweightCharts.createChart) {
       wrap.innerHTML = '<div class="empty" style="padding:36px"><p>Interactive chart library failed to load (check internet/CDN) — refresh once.</p></div>';
       return;
     }
-    const smc = analyzeSmc15m(mp);
-    const tf = ui.market.fvgTf || (tech && tech.interval) || '15min';
-    const bars = buildTvBars(candles, tf, mp.date || localDay());
+    const tf = (tech && tech.interval) || ui.market.fvgTf || '15min';
+    const key = `${mp.underlying || ui.market.underlying || 'NIFTY'}_${tf}`;
+    candles = rememberCandles(key, candles);
+    const withCandles = list => Object.assign({}, mp, { technicals: Object.assign({}, tech, { recentCandles: list }) });
+    let view = withCandles(candles);
+    const smc = analyzeSmc15m(view);
+    let bars = buildTvBars(candles, tf, mp.date || localDay());
+    _tvBars = bars;
+    const hasVol = bars.some(b => b.volume > 0);
+    const setters = []; // refill each series when older bars arrive
     const ov = ui.market.tvOv || (ui.market.tvOv = (function () {
       try {
         const s = JSON.parse(localStorage.getItem('tk_tv_ov_v1') || 'null');
         if (s && typeof s === 'object') return s;
       } catch (e) {}
-      return { fvg: true, traps: false, sweeps: false, liq: false, ob: false, vwap: false };
+      return { fvg: true, ema: false, vol: true, traps: false, sweeps: false, liq: false, ob: false, vwap: false };
     })());
     const isLight = document.body.classList.contains('light');
     wrap.innerHTML = '';
 
     const chart = LightweightCharts.createChart(wrap, {
       width: Math.max(300, wrap.clientWidth || 720),
-      height: wrap.clientHeight || 420,
+      height: wrap.clientHeight || 440,
       layout: {
         background: { color: isLight ? '#ffffff' : '#0d1110' },
         textColor: isLight ? '#334155' : '#9aa5a0',
@@ -3912,22 +4068,68 @@
         vertLines: { color: isLight ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.045)' },
         horzLines: { color: isLight ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.045)' }
       },
-      crosshair: { mode: LightweightCharts.CrosshairMode ? LightweightCharts.CrosshairMode.Normal : 0 },
-      rightPriceScale: { borderColor: isLight ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.1)', scaleMargins: { top: 0.1, bottom: 0.12 } },
-      timeScale: { borderColor: isLight ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.1)', timeVisible: tf !== 'D', secondsVisible: false },
+      crosshair: {
+        mode: LightweightCharts.CrosshairMode ? (_tvMagnet ? LightweightCharts.CrosshairMode.Magnet : LightweightCharts.CrosshairMode.Normal) : 0,
+        vertLine: { labelBackgroundColor: '#1f2937' },
+        horzLine: { labelBackgroundColor: '#1f2937' }
+      },
+      rightPriceScale: { borderColor: isLight ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.1)', scaleMargins: { top: 0.08, bottom: hasVol && ov.vol !== false ? 0.22 : 0.1 } },
+      timeScale: {
+        borderColor: isLight ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.1)',
+        timeVisible: tf !== 'D',
+        secondsVisible: false,
+        rightOffset: 6,
+        minBarSpacing: 1.5
+      },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
     });
     _tvChartInst = chart;
+    _tvKey = key;
+
+    // Optional Volume Histogram (bottom pane overlay, auto-skipped if index spot has 0 volume)
+    if (hasVol && ov.vol !== false && chart.addHistogramSeries) {
+      const volS = chart.addHistogramSeries({
+        priceFormat: { type: 'volume' },
+        priceScaleId: '',
+        scaleMargins: { top: 0.8, bottom: 0 }
+      });
+      setters.push(() => volS.setData(bars.map(b => ({
+        time: b.time,
+        value: b.volume,
+        color: b.close >= b.open ? 'rgba(34,197,94,.28)' : 'rgba(239,68,68,.28)'
+      }))));
+    }
 
     const series = chart.addCandlestickSeries({
       upColor: '#16a34a', downColor: '#ef4444',
       borderVisible: false,
       wickUpColor: '#22c55e', wickDownColor: '#f87171'
     });
-    series.setData(bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+    _tvSeries = series;
+    setters.push(() => series.setData(bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }))));
 
-    // FVG Price Lines (clean shaded-band markers on price scale!)
+    // Optional EMA 9 & EMA 21 real line series
+    if (ov.ema && chart.addLineSeries) {
+      {
+        const s9 = chart.addLineSeries({ color: '#38bdf8', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false, title: 'EMA9' });
+        setters.push(() => s9.setData(calcEmaLine(bars, 9)));
+      }
+      {
+        const s21 = chart.addLineSeries({ color: '#f59e0b', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false, title: 'EMA21' });
+        setters.push(() => s21.setData(calcEmaLine(bars, 21)));
+      }
+    }
+
+    // Optional real intraday VWAP line series (resets every trading day!)
+    if (ov.vwap && chart.addLineSeries) {
+      {
+        const sv = chart.addLineSeries({ color: '#eab308', lineWidth: 1.6, lineStyle: 2, priceLineVisible: false, lastValueVisible: true, title: 'VWAP' });
+        setters.push(() => sv.setData(calcVwapLine(bars)));
+      }
+    }
+
+    // FVG / PDH / PDL / OB Price Lines
     const addLine = (price, title, color, style, width) => {
       if (!price || isNaN(price)) return;
       try {
@@ -3938,9 +4140,7 @@
       if (smc.pdh) addLine(smc.pdh, 'PDH/BSL', '#f87171', 2, 1);
       if (smc.pdl) addLine(smc.pdl, 'PDL/SSL', '#34d399', 2, 1);
     }
-    if (ov.vwap && tech && tech.vwap) addLine(tech.vwap, 'VWAP', '#f59e0b', 1, 1);
     if (ov.fvg) {
-      // Show only the nearest 1 Bull & 1 Bear FVG on chart so price scale stays clean!
       (fvgs.bull || []).slice(0, 1).forEach(z => {
         addLine(z.high, 'Bull FVG Hi', 'rgba(16,185,129,.85)', 2, 1);
         addLine(z.low, 'Bull FVG Lo', 'rgba(16,185,129,.85)', 2, 1);
@@ -3956,53 +4156,84 @@
     }
 
     // Bull Trap (BT▼), Bear Trap (BR▲) & Day H/L Liquidity Grab (DH▼ / DL▲) markers!
-    const marks = [];
-    if (ov.traps && smc && Array.isArray(smc.traps) && smc.traps.length) {
-      smc.traps.forEach(tr => {
-        const bar = bars[tr.idx];
-        if (!bar) return;
-        marks.push(tr.type === 'BULL_TRAP'
-          ? { time: bar.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'BT' }
-          : { time: bar.time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: 'BR' });
-      });
-    }
-    if (ov.sweeps) {
-      const hl = analyzeDayHLSweep(mp);
-      if (hl && Array.isArray(hl.sweeps)) {
-        hl.sweeps.forEach(sw => {
-          const bar = bars[sw.idx];
+    setters.push(() => {
+      const marks = [];
+      const smc = analyzeSmc15m(view);
+      if (ov.traps && smc && Array.isArray(smc.traps) && smc.traps.length) {
+        smc.traps.forEach(tr => {
+          const bar = bars[tr.idx];
           if (!bar) return;
-          marks.push(sw.type === 'HIGH_SWEEP'
-            ? { time: bar.time, position: 'aboveBar', color: '#f97316', shape: 'arrowDown', text: 'DH' }
-            : { time: bar.time, position: 'belowBar', color: '#06b6d4', shape: 'arrowUp', text: 'DL' });
+          marks.push(tr.type === 'BULL_TRAP'
+              ? { time: bar.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'BT' }
+              : { time: bar.time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: 'BR' });
         });
       }
-    }
-    if (marks.length) {
+      if (ov.sweeps) {
+        const hl = analyzeDayHLSweep(view);
+        if (hl && Array.isArray(hl.sweeps)) {
+          hl.sweeps.forEach(sw => {
+            const bar = bars[sw.idx];
+            if (!bar) return;
+            marks.push(sw.type === 'HIGH_SWEEP'
+                ? { time: bar.time, position: 'aboveBar', color: '#f97316', shape: 'arrowDown', text: 'DH' }
+                : { time: bar.time, position: 'belowBar', color: '#06b6d4', shape: 'arrowUp', text: 'DL' });
+          });
+        }
+      }
       marks.sort((a, b) => a.time - b.time);
       try { series.setMarkers(marks); } catch (e) {}
-    }
+    });
 
-    // Live Hover OHLC Readout in HUD
+    // Live Hover OHLC + Exact IST Time Readout in HUD
     const hud = document.getElementById('tvOhlcHud');
+    let barByTime = {};
+    setters.push(() => { barByTime = {}; bars.forEach(b => { barByTime[b.time] = b; }); _tvBars = bars; });
     const showBar = b => {
       if (!hud || !b) return;
       const pct = b.open ? round2(((b.close - b.open) / b.open) * 100) : 0;
       const cls = b.close >= b.open ? 'txt-win' : 'txt-loss';
-      hud.innerHTML = `<b class="txt-amber">${esc(mp.underlying || 'NIFTY')} · ${esc(tf)}</b> <span>O:<b>${b.open.toFixed(1)}</b></span> <span>H:<b class="txt-win">${b.high.toFixed(1)}</b></span> <span>L:<b class="txt-loss">${b.low.toFixed(1)}</b></span> <span>C:<b class="${cls}">${b.close.toFixed(1)}</b></span> <small class="${cls}">(${pct >= 0 ? '+' : ''}${pct}%)</small>`;
+      const tLbl = formatTvEpochIst(b.time, tf);
+      hud.innerHTML = `<b class="txt-amber">${esc(mp.underlying || 'NIFTY')} · ${esc(tf)}</b> ${tLbl ? `<small class="txt-dim">${tLbl}</small>` : ''} <span>O:<b>${b.open.toFixed(1)}</b></span> <span>H:<b class="txt-win">${b.high.toFixed(1)}</b></span> <span>L:<b class="txt-loss">${b.low.toFixed(1)}</b></span> <span>C:<b class="${cls}">${b.close.toFixed(1)}</b></span> <small class="${cls}">(${pct >= 0 ? '+' : ''}${pct}%)</small>`;
     };
+    setters.forEach(fn => fn());
     showBar(bars[bars.length - 1]);
     chart.subscribeCrosshairMove(param => {
       if (!param || !param.seriesData) { showBar(bars[bars.length - 1]); return; }
       const d = param.seriesData.get(series);
-      if (d) showBar(d);
+      if (d) showBar(barByTime[d.time] || d);
     });
-    chart.timeScale().fitContent();
+
+    // Restore the previous viewport for this symbol/timeframe, else show the latest ~85 bars
+    const tsApi = chart.timeScale();
+    const saved = _tvView[key];
+    const idx = saved && !saved.live ? bars.findIndex(b => b.time >= saved.time) : -1;
+    try {
+      if (saved && saved.live) tsApi.setVisibleLogicalRange({ from: bars.length + saved.offset - saved.span, to: bars.length + saved.offset });
+      else if (idx >= 0) tsApi.setVisibleLogicalRange({ from: idx + saved.delta, to: idx + saved.delta + saved.span });
+      else if (bars.length > 90) tsApi.setVisibleLogicalRange({ from: bars.length - 85, to: bars.length + 4 });
+      else tsApi.fitContent();
+    } catch (e) { tsApi.fitContent(); }
+    if (_tvReachedStart[key]) tsApi.applyOptions({ fixLeftEdge: true });
+    setTvStatus(key, _tvBusy[key] ? `Loading older ${tf} bars…`
+        : `${bars.length} bars · ${_tvReachedStart[key] ? 'start reached' : 'pan left for more'}`);
+
+    tsApi.subscribeVisibleLogicalRangeChange(range => {
+      if (!range || !bars.length) return;
+      const at = Math.max(0, Math.min(bars.length - 1, Math.round(range.from)));
+      _tvView[key] = { live: range.to >= bars.length - 1, offset: range.to - bars.length, span: range.to - range.from, time: bars[at].time, delta: range.from - at };
+      if (range.from < 8 && tf !== 'D') loadOlderTvCandles(tf);
+    });
+
+    _tvApply = list => {
+      view = withCandles(list);
+      bars = buildTvBars(list, tf, mp.date || localDay());
+      setters.forEach(fn => fn()); // chart is not recreated, so a drag keeps working
+    };
 
     if (typeof ResizeObserver !== 'undefined') {
       _tvResizeObs = new ResizeObserver(() => {
         if (!wrap || !_tvChartInst) return;
-        try { _tvChartInst.applyOptions({ width: Math.max(280, wrap.clientWidth), height: wrap.clientHeight || 420 }); } catch (e) {}
+        try { _tvChartInst.applyOptions({ width: Math.max(280, wrap.clientWidth), height: wrap.clientHeight || 440 }); } catch (e) {}
       });
       _tvResizeObs.observe(wrap);
     }
@@ -4044,18 +4275,18 @@
 
       ${renderTermStrip(ui.market.underlying)}
       ${(function () {
-        const mTab = ui.market.tab || 'desk';
-        const tabs = [
-          ['desk', 'Desk', 'fa-compass'],
-          ['chain', 'Strikes & Chain', 'fa-layer-group', oc && oc.chain ? oc.chain.length : ''],
-          ['charts', 'Charts', 'fa-chart-area', '6'],
-          ['log', 'PCR Log', 'fa-clock-rotate-left', hist.length ? String(hist.length) : '']
-        ];
-        return `<div class="sub-tabs" role="tablist">
+      const mTab = ui.market.tab || 'desk';
+      const tabs = [
+        ['desk', 'Desk', 'fa-compass'],
+        ['chain', 'Strikes & Chain', 'fa-layer-group', oc && oc.chain ? oc.chain.length : ''],
+        ['charts', 'Charts', 'fa-chart-area', '6'],
+        ['log', 'PCR Log', 'fa-clock-rotate-left', hist.length ? String(hist.length) : '']
+      ];
+      return `<div class="sub-tabs" role="tablist">
           ${tabs.map(t => `<button type="button" role="tab" class="sub-tab ${mTab === t[0] ? 'on' : ''}" onclick="TK.setMarketTab('${t[0]}')"><i class="fas ${t[2]}"></i><span>${t[1]}</span>${t[3] ? `<small>${t[3]}</small>` : ''}</button>`).join('')}
           <button type="button" class="sub-tab icon-only" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
         </div>`;
-      })()}
+    })()}
       <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'desk' ? 'on' : ''}">${renderGlobalCuesStrip()}</div>
 
       ${ui.market.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Market Data Notice</b><span>${esc(ui.market.err)}</span></div></div>` : ''}
@@ -4082,10 +4313,10 @@
         </div>
 
         ${(function () {
-          const tk = buildAnalystCallTicket(mp, hist);
-          if (!tk) return '';
-          const actLabel = tk.action === 'CE' ? 'CALL BUY (CE)' : tk.action === 'PE' ? 'PUT BUY (PE)' : tk.action === 'TRAP' ? 'TRAP — AVOID CE' : tk.action === 'ABSORB' ? 'ABSORB — AVOID PE' : 'STAND ASIDE';
-          return `<div id="mpTicket" class="analyst-ticket ${tk.actionCls}">
+      const tk = buildAnalystCallTicket(mp, hist);
+      if (!tk) return '';
+      const actLabel = tk.action === 'CE' ? 'CALL BUY (CE)' : tk.action === 'PE' ? 'PUT BUY (PE)' : tk.action === 'TRAP' ? 'TRAP — AVOID CE' : tk.action === 'ABSORB' ? 'ABSORB — AVOID PE' : 'STAND ASIDE';
+      return `<div id="mpTicket" class="analyst-ticket ${tk.actionCls}">
             <div class="at-top">
               <div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -4115,12 +4346,12 @@
             <div class="at-checks">${tk.checks.map(c => `<span class="at-chk ${c.state}"><i class="fas ${c.state === 'ok' ? 'fa-circle-check' : c.state === 'bad' ? 'fa-circle-xmark' : 'fa-circle-minus'}"></i> ${esc(c.name)}</span>`).join('')}</div>
             <div class="txt-dim" style="font-size:.64rem;margin-top:8px">Analyst desk model from live Kotak Neo data — rule-based confluence, NOT SEBI-registered investment advice. Always honor your stop-loss.</div>
           </div>`;
-        })()}
+    })()}
 
         ${(function () {
-          const br = buildSmartMarketBrief(mp, hist);
-          if (!br) return '';
-          return `<div id="mpBrief" class="ai-brief ${br.tone}">
+      const br = buildSmartMarketBrief(mp, hist);
+      if (!br) return '';
+      return `<div id="mpBrief" class="ai-brief ${br.tone}">
             <div class="pm-head" style="margin-bottom:8px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="ico sm ${br.tone === 'win' ? 'win' : br.tone === 'loss' ? 'loss' : 'amber'}"><i class="fas fa-brain"></i></span>
@@ -4143,7 +4374,7 @@
             </div>
             ${br.triggers.length ? `<div class="ai-trig">${br.triggers.map(x => `<div><i class="fas fa-crosshairs txt-amber"></i> ${x}</div>`).join('')}</div>` : ''}
           </div>`;
-        })()}
+    })()}
 
         <div class="prop-kpis" style="margin-bottom:16px">
           <div class="prop-tile"><span>${esc(mp.underlying)} Spot</span><b class="tabular">${spot.ltp ? spot.ltp.toLocaleString('en-IN') : '—'}</b><small class="${spot.changePct >= 0 ? 'txt-win' : 'txt-loss'}">${spot.changePct >= 0 ? '+' : ''}${spot.changePct}% · H:${spot.high || '—'} L:${spot.low || '—'}</small></div>
@@ -4158,9 +4389,9 @@
 
       <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'chain' ? 'on' : ''}">
       ${mp ? (function () {
-        const cf = buildOptionsConfluence(mp, hist);
-        const tc = cf.tech;
-        return `
+      const cf = buildOptionsConfluence(mp, hist);
+      const tc = cf.tech;
+      return `
           <div id="mpConfl" class="card" style="margin-bottom:16px;border-color:${cf.bias === 'CE' ? 'rgba(var(--win-rgb),.45)' : cf.bias === 'PE' ? 'rgba(var(--loss-rgb),.45)' : 'rgba(var(--amber-rgb),.42)'}">
             <div class="sec-h" style="margin-top:0">
               <h2><i class="fas fa-crosshairs ${cf.bias === 'CE' ? 'txt-win' : cf.bias === 'PE' ? 'txt-loss' : 'txt-amber'}"></i> Live CE / PE Confluence &amp; Strike Board</h2>
@@ -4205,17 +4436,17 @@
             <div class="cf-grid">${cf.factors.map(f => `<div class="cf-row"><span class="cf-name">${esc(f.name)}</span><b class="tabular">${esc(f.val)}</b><span class="tag ${f.vote === 'CE' ? 'win' : f.vote === 'PE' ? 'loss' : 'amber'}" style="font-size:.58rem">${f.vote === 'WAIT' ? 'WAIT' : f.vote}</span><small class="txt-dim">${esc(f.note)}</small></div>`).join('')}</div>
           </div>
         `;
-      })() : ''}
+    })() : ''}
       </div>
 
       <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'charts' ? 'on' : ''}">
       ${(function () {
-        const tech = mp && mp.technicals;
-        const fv = tech && tech.fvgs;
-        const tf = ui.market.fvgTf || (tech && tech.interval) || '15min';
-        const allZones = fv ? (fv.bull || []).concat(fv.bear || []) : [];
-        const tfOpts = [['5min', '5m'], ['10min', '10m'], ['15min', '15m'], ['30min', '30m'], ['60min', '1h'], ['D', '1D']];
-        return `<div class="card" style="margin-bottom:16px">
+      const tech = mp && mp.technicals;
+      const fv = tech && tech.fvgs;
+      const tf = ui.market.fvgTf || (tech && tech.interval) || '15min';
+      const allZones = fv ? (fv.bull || []).concat(fv.bear || []) : [];
+      const tfOpts = [['5min', '5m'], ['10min', '10m'], ['15min', '15m'], ['30min', '30m'], ['60min', '1h'], ['D', '1D']];
+      return `<div class="card" style="margin-bottom:16px">
           <div class="sec-h" style="margin-top:0">
             <h2><i class="fas fa-chart-simple txt-amber"></i> ${esc(tf)} Candles &amp; Fair Value Gaps (FVG)</h2>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -4227,19 +4458,26 @@
             ${fv && fv.activeHit ? `<div class="sig-item ${fv.activeHit.type === 'BULL' ? 'ok' : 'stop'}" style="margin-bottom:10px"><i class="fas fa-crosshairs"></i><div><b>${fv.activeHit.type === 'BULL' ? 'Bullish FVG Retest — Watch CE Bounce!' : 'Bearish FVG Retest — Watch PE Rejection!'}</b><span>${esc(fv.activeHit.note)}</span></div></div>` : ''}
             <div id="tvWrap" class="tv-wrap ${ui.market.tvFull ? 'tv-full' : ''}">
               <div class="tv-hud">
-                <div id="tvOhlcHud" class="tv-ohlc">Hover candles for OHLC · Drag to pan · Scroll/pinch to zoom</div>
-                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-                  ${(function(){const ov=ui.market.tvOv||(function(){try{const s=JSON.parse(localStorage.getItem('tk_tv_ov_v1')||'null');if(s&&typeof s==='object')return s;}catch(e){}return{fvg:true,traps:false,sweeps:false,liq:false,ob:false,vwap:false};})();return `<button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.setTvPreset('none')" title="Clean candles only">Clean</button>` + [['fvg','FVG'],['traps','Traps'],['sweeps','H/L Sweep'],['liq','PDH/PDL'],['ob','OB'],['vwap','VWAP']].map(x=>`<button type="button" class="chip ${ov[x[0]]?'active':''}" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvOv('${x[0]}')">${x[1]}</button>`).join('') + `<button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.setTvPreset('all')" title="Show all indicators">All</button>`;})()}
-                  <button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.fitTvChart()" title="Reset zoom"><i class="fas fa-compress"></i> Fit</button>
-                  <button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvFull()" title="Toggle fullscreen"><i class="fas ${ui.market.tvFull ? 'fa-minimize' : 'fa-maximize'}"></i></button>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <div id="tvOhlcHud" class="tv-ohlc">Hover candles for OHLC · Drag left for older history · Scroll/pinch to zoom</div>
+                  <span id="tvLoadStatus" class="tag" style="font-size:.55rem">${(tech && tech.recentCandles) ? tech.recentCandles.length + ' bars' : ''}</span>
+                </div>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+                  ${(function(){const ov=ui.market.tvOv||(function(){try{const s=JSON.parse(localStorage.getItem('tk_tv_ov_v1')||'null');if(s&&typeof s==='object')return s;}catch(e){}return{fvg:true,ema:false,vol:true,traps:false,sweeps:false,liq:false,ob:false,vwap:false};})();return `<button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.setTvPreset('none')" title="Clean candles only">Clean</button>` + [['fvg','FVG'],['ema','EMA'],['traps','Traps'],['sweeps','H/L Sweep'],['liq','PDH/PDL'],['ob','OB'],['vwap','VWAP']].map(x=>`<button type="button" class="chip ${ov[x[0]]?'active':''}" style="padding:2px 7px;font-size:.62rem" onclick="TK.toggleTvOv('${x[0]}')">${x[1]}</button>`).join('') + `<button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.setTvPreset('all')" title="Show all indicators">All</button>`;})()}
+                  <button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.zoomTvChart(-1)" title="Zoom out">−</button>
+                  <button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.zoomTvChart(1)" title="Zoom in">+</button>
+                  <button type="button" class="chip ${_tvMagnet ? 'active' : ''}" style="padding:2px 7px;font-size:.62rem" onclick="TK.toggleTvMagnet()" title="Snap crosshair to OHLC">Mag</button>
+                  <button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.scrollTvLive()" title="Jump to latest candle">↦ Live</button>
+                  <button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.fitTvChart()" title="Fit all loaded bars"><i class="fas fa-compress"></i> Fit</button>
+                  <button type="button" class="chip" style="padding:2px 7px;font-size:.62rem" onclick="TK.toggleTvFull()" title="Toggle fullscreen"><i class="fas ${ui.market.tvFull ? 'fa-minimize' : 'fa-maximize'}"></i></button>
                 </div>
               </div>
               <div id="tvFvgChart" class="tv-box"></div>
             </div>
             ${(function () {
-              const smc = analyzeSmc15m(mp);
-              if (!smc) return '';
-              return `<div class="smc-plan-box">
+        const smc = analyzeSmc15m(mp);
+        if (!smc) return '';
+        return `<div class="smc-plan-box">
                 <div class="pm-head" style="margin-bottom:8px">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <span class="tag ${smc.biasCls}">${esc(smc.structure.replace('_', ' '))}</span>
@@ -4272,12 +4510,12 @@
                 <div class="txt-dim" style="font-size:.66rem;margin-top:8px">Chart legend: <b>Green Box</b>=Bull FVG · <b>Red Box</b>=Bear FVG · <b>BT▼</b>=Bull Trap · <b>BR▲</b>=Bear Trap · <b>PDH/PDL</b>=Liquidity · <b>Dashed Cyan/Purple</b>=Order Blocks.</div>
                 ${smc.traps.length ? `<div style="margin-top:8px;display:grid;gap:4px">${smc.traps.slice(-3).reverse().map(t => `<div style="font-size:.71rem"><span class="tag ${t.type === 'BEAR_TRAP' ? 'win' : 'loss'}" style="font-size:.55rem">${t.type === 'BEAR_TRAP' ? 'BEAR TRAP (CE)' : 'BULL TRAP (PE)'}</span> ${esc(t.note)} <small class="txt-dim">(${esc(t.ts)})</small></div>`).join('')}</div>` : ''}
               </div>`;
-            })()}
+      })()}
             ${(function () {
-              const hl = analyzeDayHLSweep(mp);
-              if (!hl) return '';
-              const a = hl.active;
-              return `<div class="smc-plan-box" style="margin-top:8px;border-color:${a ? (a.side === 'CE' ? 'rgba(var(--win-rgb),.45)' : 'rgba(var(--loss-rgb),.45)') : 'var(--line-s)'}">
+        const hl = analyzeDayHLSweep(mp);
+        if (!hl) return '';
+        const a = hl.active;
+        return `<div class="smc-plan-box" style="margin-top:8px;border-color:${a ? (a.side === 'CE' ? 'rgba(var(--win-rgb),.45)' : 'rgba(var(--loss-rgb),.45)') : 'var(--line-s)'}">
                 <div class="pm-head" style="margin-bottom:6px">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <span class="tag ${a ? (a.side === 'CE' ? 'win' : 'loss') : 'amber'}">${a ? (a.side === 'CE' ? 'DAY LOW GRAB → CE' : 'DAY HIGH GRAB → PE') : 'WATCHING DAY H/L'}</span>
@@ -4293,7 +4531,7 @@
                     <div><span>Rev Target</span><b class="tabular txt-win">${a.t1} / ${a.t2}</b></div>
                   </div>` : `<div class="txt-dim" style="font-size:.73rem">No 1-bar wick reject or 2-bar sweep-and-close-back grab of Day H/L or PDH/PDL in the last 14 candles. Bot #7 waits for liquidity grabs before reversing.</div>`}
               </div>`;
-            })()}
+      })()}
             ${allZones.length ? `<div class="tbl-wrap"><table class="tbl">
               <thead><tr><th>Type</th><th style="text-align:right">Zone Range</th><th style="text-align:right">Gap Size</th><th>Status</th><th>Formed</th></tr></thead>
               <tbody>${allZones.map(z => `<tr>
@@ -4306,7 +4544,7 @@
             </table></div>` : `<div class="txt-dim" style="font-size:.75rem">No unmitigated FVGs (min ${fv ? fv.minGap : 8} pts) on the current <b>${esc(tf)}</b> chart.</div>`}
           ` : `<div class="empty" style="padding:20px">${ui.market.fvgErr ? `<p class="txt-loss" style="font-weight:700;margin-bottom:6px">${esc(ui.market.fvgErr)}</p><p class="txt-dim" style="font-size:.73rem">Share this exact message so I can fix the Kotak historical endpoint immediately.</p>` : `<p>Deploy <b>app-script.gs v25</b> and click a timeframe chip (<b>5m / 15m / 1h / 1D</b>) or <b>Fetch Live Pulse</b> to draw real candlesticks with shaded Bullish (green) &amp; Bearish (red) FVG zones.</p>`}</div>`}
         </div>`;
-      })()}
+    })()}
       ${oc && oc.chain && oc.chain.length ? `
         <div id="mpCharts" class="grid-2" style="margin-bottom:16px">
           <div class="card">
@@ -4365,12 +4603,12 @@
         <div class="card">
           <div class="sec-h" style="margin-top:0"><h2>Your P&amp;L by PCR Regime</h2><span class="tag">Personal Backtest</span></div>
           ${(function(){
-            const md = getMultiDayPcrData(ui.market.underlying);
-            const rows = [md.buckets.bull, md.buckets.chop, md.buckets.bear];
-            const any = rows.some(r => r.days > 0);
-            if (!any) return `<div class="empty" style="padding:20px"><p>As you log trades alongside saved PCR days, this shows exactly how you perform on <b>Bullish</b>, <b>Chop</b>, and <b>Bearish</b> PCR days.</p></div>`;
-            return rows.map(r => `<div class="row-item" style="padding:9px 11px"><div class="ri-m"><b>${r.label}</b><small>${r.days} day(s) · ${r.trades} trade(s)</small></div><b class="tabular ${r.days ? (r.net >= 0 ? 'txt-win' : 'txt-loss') : 'txt-dim'}">${r.days ? fmtINR(r.net, true) : '—'}</b></div>`).join('');
-          })()}
+      const md = getMultiDayPcrData(ui.market.underlying);
+      const rows = [md.buckets.bull, md.buckets.chop, md.buckets.bear];
+      const any = rows.some(r => r.days > 0);
+      if (!any) return `<div class="empty" style="padding:20px"><p>As you log trades alongside saved PCR days, this shows exactly how you perform on <b>Bullish</b>, <b>Chop</b>, and <b>Bearish</b> PCR days.</p></div>`;
+      return rows.map(r => `<div class="row-item" style="padding:9px 11px"><div class="ri-m"><b>${r.label}</b><small>${r.days} day(s) · ${r.trades} trade(s)</small></div><b class="tabular ${r.days ? (r.net >= 0 ? 'txt-win' : 'txt-loss') : 'txt-dim'}">${r.days ? fmtINR(r.net, true) : '—'}</b></div>`).join('');
+    })()}
         </div>
       </div>
 
@@ -4379,15 +4617,15 @@
         ${hist.length ? `<div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Time</th><th style="text-align:right">Spot</th><th style="text-align:right">PCR (OI)</th><th style="text-align:right">Δ PCR (15m)</th><th style="text-align:right">PCR (Vol)</th><th style="text-align:right">Δ CE / PE Vol</th><th style="text-align:right">Net OI Flow</th><th>Signal</th></tr></thead>
           <tbody>${hist.slice().reverse().map((h, i, arr) => {
-            const p = arr[i + 1] || null;
-            const d = p ? round2(h.pcrOi - p.pcrOi) : null;
-            const mv = classifyPcrMove(h, p);
-            const dCeV = (p && h.ceVol && p.ceVol && h.ceVol >= p.ceVol) ? (h.ceVol - p.ceVol) : null;
-            const dPeV = (p && h.peVol && p.peVol && h.peVol >= p.peVol) ? (h.peVol - p.peVol) : null;
-            const vHtml = (dCeV != null || dPeV != null)
-              ? `<span class="${(dPeV || 0) > (dCeV || 0) * 1.12 ? 'txt-win' : (dCeV || 0) > (dPeV || 0) * 1.12 ? 'txt-loss' : 'txt-dim'}">P:${fmtOI(dPeV || 0)} · C:${fmtOI(dCeV || 0)}</span>`
-              : `<span class="txt-dim">—</span>`;
-            return `<tr>
+      const p = arr[i + 1] || null;
+      const d = p ? round2(h.pcrOi - p.pcrOi) : null;
+      const mv = classifyPcrMove(h, p);
+      const dCeV = (p && h.ceVol && p.ceVol && h.ceVol >= p.ceVol) ? (h.ceVol - p.ceVol) : null;
+      const dPeV = (p && h.peVol && p.peVol && h.peVol >= p.peVol) ? (h.peVol - p.peVol) : null;
+      const vHtml = (dCeV != null || dPeV != null)
+          ? `<span class="${(dPeV || 0) > (dCeV || 0) * 1.12 ? 'txt-win' : (dCeV || 0) > (dPeV || 0) * 1.12 ? 'txt-loss' : 'txt-dim'}">P:${fmtOI(dPeV || 0)} · C:${fmtOI(dCeV || 0)}</span>`
+          : `<span class="txt-dim">—</span>`;
+      return `<tr>
               <td class="tabular"><b>${esc(h.slot)}</b></td>
               <td style="text-align:right" class="tabular">${h.spot ? h.spot.toLocaleString('en-IN') : '—'}</td>
               <td style="text-align:right;font-weight:800" class="tabular">${Number(h.pcrOi).toFixed(2)}</td>
@@ -4397,7 +4635,7 @@
               <td style="text-align:right" class="tabular ${h.netOiDiff >= 0 ? 'txt-win' : 'txt-loss'}">${fmtOI(h.netOiDiff)}</td>
               <td><span class="tag ${mv.cls}">${esc(mv.label)}</span></td>
             </tr>`;
-          }).join('')}</tbody>
+    }).join('')}</tbody>
         </table></div>` : `<div class="empty" style="padding:20px"><p>No 15-min PCR readings saved today yet. Click <b>Fetch Live Pulse</b> to log your first slot.</p></div>`}
       </div>
       </div>
@@ -4406,14 +4644,14 @@
       ${oc && oc.chain && oc.chain.length ? `<div id="mpChain" class="card">
         <div class="sec-h" style="margin-top:0"><h2>ATM ± 8 Option Chain (OI Walls)</h2><span class="tag amber">ATM ${oc.atmStrike}</span></div>
         ${(function () {
-          const maxOi = Math.max(1, ...oc.chain.map(r => Math.max(r.ce.oi || 0, r.pe.oi || 0)));
-          return `<div class="tbl-wrap"><table class="tbl">
+      const maxOi = Math.max(1, ...oc.chain.map(r => Math.max(r.ce.oi || 0, r.pe.oi || 0)));
+      return `<div class="tbl-wrap"><table class="tbl">
             <thead><tr><th style="text-align:right">CE LTP</th><th style="text-align:right">CE OI Δ</th><th>CE OI</th><th style="text-align:center">Strike</th><th>PE OI</th><th>PE OI Δ</th><th>PE LTP</th></tr></thead>
             <tbody>${oc.chain.map(r => {
-              const isAtm = r.strike === oc.atmStrike;
-              const ceW = Math.round(((r.ce.oi || 0) / maxOi) * 100);
-              const peW = Math.round(((r.pe.oi || 0) / maxOi) * 100);
-              return `<tr class="${isAtm ? 'atm-row' : ''}">
+        const isAtm = r.strike === oc.atmStrike;
+        const ceW = Math.round(((r.ce.oi || 0) / maxOi) * 100);
+        const peW = Math.round(((r.pe.oi || 0) / maxOi) * 100);
+        return `<tr class="${isAtm ? 'atm-row' : ''}">
                 <td style="text-align:right" class="tabular">${r.ce.ltp ? '₹' + r.ce.ltp : '—'}</td>
                 <td style="text-align:right" class="tabular ${r.ce.oiChg > 0 ? 'txt-loss' : 'txt-win'}">${fmtOI(r.ce.oiChg)}</td>
                 <td style="min-width:110px"><div class="oi-bar ce"><i style="width:${ceW}%"></i><span>${fmtOI(r.ce.oi)}</span></div></td>
@@ -4422,9 +4660,9 @@
                 <td class="tabular ${r.pe.oiChg > 0 ? 'txt-win' : 'txt-loss'}">${fmtOI(r.pe.oiChg)}</td>
                 <td class="tabular">${r.pe.ltp ? '₹' + r.pe.ltp : '—'}</td>
               </tr>`;
-            }).join('')}</tbody>
+      }).join('')}</tbody>
           </table></div>`;
-        })()}
+    })()}
       </div>` : ''}</div>`;
     const _mTab = ui.market.tab || 'desk';
     if (_mTab === 'charts') {
@@ -4624,8 +4862,8 @@
 
     const maxAbsPts = mv ? Math.max(1, ...(mv.stocks || []).map(x => Math.abs(x.pts || 0))) : 1;
     const pullPct = (mv && (Math.abs(mv.totals.pullPts) + Math.abs(mv.totals.dragPts)) > 0)
-      ? Math.round((Math.abs(mv.totals.pullPts) / (Math.abs(mv.totals.pullPts) + Math.abs(mv.totals.dragPts))) * 100)
-      : 50;
+        ? Math.round((Math.abs(mv.totals.pullPts) / (Math.abs(mv.totals.pullPts) + Math.abs(mv.totals.dragPts))) * 100)
+        : 50;
 
     root.innerHTML = `
       <div class="ph">
@@ -4650,18 +4888,18 @@
 
       ${renderTermStrip(idx)}
       ${(function () {
-        const mvTab = ui.movers.tab || 'pd';
-        const tabs = [
-          ['pd', 'Pullers & Draggers', 'fa-scale-balanced', mv && mv.stocks ? String(mv.stocks.length) : ''],
-          ['flow', 'Volume & Flips', 'fa-right-left', hwFlips && (hwFlips.bullFlips + hwFlips.bearFlips) ? String(hwFlips.bullFlips + hwFlips.bearFlips) : ''],
-          ['charts', 'Charts & Calc', 'fa-chart-column', '4'],
-          ['all', 'All 50 & News', 'fa-newspaper', ui.movers.newsData ? String(ui.movers.newsData.counts.total) : '']
-        ];
-        return `<div class="sub-tabs" role="tablist">
+      const mvTab = ui.movers.tab || 'pd';
+      const tabs = [
+        ['pd', 'Pullers & Draggers', 'fa-scale-balanced', mv && mv.stocks ? String(mv.stocks.length) : ''],
+        ['flow', 'Volume & Flips', 'fa-right-left', hwFlips && (hwFlips.bullFlips + hwFlips.bearFlips) ? String(hwFlips.bullFlips + hwFlips.bearFlips) : ''],
+        ['charts', 'Charts & Calc', 'fa-chart-column', '4'],
+        ['all', 'All 50 & News', 'fa-newspaper', ui.movers.newsData ? String(ui.movers.newsData.counts.total) : '']
+      ];
+      return `<div class="sub-tabs" role="tablist">
           ${tabs.map(t => `<button type="button" role="tab" class="sub-tab ${mvTab === t[0] ? 'on' : ''}" onclick="TK.setMoversTab('${t[0]}')"><i class="fas ${t[2]}"></i><span>${t[1]}</span>${t[3] ? `<small>${t[3]}</small>` : ''}</button>`).join('')}
           <button type="button" class="sub-tab icon-only" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
         </div>`;
-      })()}
+    })()}
       ${ui.movers.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Movers Error</b><span>${esc(ui.movers.err)}</span></div></div>` : ''}
       ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load all ${idx === 'BANKNIFTY' ? '12 BANKNIFTY' : '50 NIFTY 50'} stocks directly from <b>Kotak Neo API</b> — live price, volume pressure, buy/sell signal &amp; point contribution.<br><span class="txt-dim" style="font-size:.73rem">Auto-resolves all tokens from Kotak's <code>nse_cm</code> scrip master (cached 7 days). Needs <b>app-script.gs v19</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
         <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'pd' ? 'on' : ''}">
@@ -4686,13 +4924,13 @@
         </div>
 
         ${(function () {
-          const pdCol = ui.movers.pdSortCol || 'pts';
-          const pdDir = ui.movers.pdSortDir || 'desc';
-          const pullAll = sortPdList((mv.stocks || []).filter(r => r.pts >= 0), pdCol, pdDir, false);
-          const dragAll = sortPdList((mv.stocks || []).filter(r => r.pts < 0), pdCol, pdDir, true);
-          const sArrow = c => pdCol === c ? (pdDir === 'desc' ? ' ▼' : ' ▲') : ' ⇅';
-          const thBtn = (c, txt, align) => `<th style="${align ? 'text-align:' + align : ''}"><button type="button" class="pd-sort-btn ${pdCol === c ? 'on' : ''}" onclick="TK.sortPdTables('${c}')">${txt}${sArrow(c)}</button></th>`;
-          const renderSide = (list, isPull) => `
+      const pdCol = ui.movers.pdSortCol || 'pts';
+      const pdDir = ui.movers.pdSortDir || 'desc';
+      const pullAll = sortPdList((mv.stocks || []).filter(r => r.pts >= 0), pdCol, pdDir, false);
+      const dragAll = sortPdList((mv.stocks || []).filter(r => r.pts < 0), pdCol, pdDir, true);
+      const sArrow = c => pdCol === c ? (pdDir === 'desc' ? ' ▼' : ' ▲') : ' ⇅';
+      const thBtn = (c, txt, align) => `<th style="${align ? 'text-align:' + align : ''}"><button type="button" class="pd-sort-btn ${pdCol === c ? 'on' : ''}" onclick="TK.sortPdTables('${c}')">${txt}${sArrow(c)}</button></th>`;
+      const renderSide = (list, isPull) => `
             <div class="pd-card ${isPull ? 'pd-green' : 'pd-red'}">
               <div class="pd-head">
                 <b>${isPull ? 'Pullers' : 'Draggers'} (${list.length})</b>
@@ -4702,19 +4940,19 @@
                 <table class="tbl pd-tbl">
                   <thead><tr>${thBtn('sym', 'Symbol', '')}${thBtn('rate', 'Rate', '')}${thBtn('chg', 'Change', '')}${thBtn('pts', 'W Point', 'right')}</tr></thead>
                   <tbody>${list.length ? list.map(r => {
-                    const barW = Math.min(100, Math.round((Math.abs(r.pts || 0) / maxAbsPts) * 100));
-                    return `<tr class="pd-tr" onclick="TK.openStockNewsModal('${esc(r.symbol)}')" title="Click for ${esc(r.symbol)} news &amp; results · Wt ${r.weight.toFixed(2)}%">
+        const barW = Math.min(100, Math.round((Math.abs(r.pts || 0) / maxAbsPts) * 100));
+        return `<tr class="pd-tr" onclick="TK.openStockNewsModal('${esc(r.symbol)}')" title="Click for ${esc(r.symbol)} news &amp; results · Wt ${r.weight.toFixed(2)}%">
                       <td><b>${esc(r.symbol)}</b><small class="pd-wt">${r.weight.toFixed(2)}%${r.volSignal && r.volSignal !== 'FLAT' ? ' · ' + esc(r.volSignal) : ''}</small></td>
                       <td class="tabular">₹${r.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                       <td class="tabular pd-chg">${r.change >= 0 ? '' : ''}${r.change.toFixed(1)}(${r.pChange >= 0 ? '' : ''}${r.pChange.toFixed(2)}%)</td>
                       <td style="text-align:right;position:relative;min-width:74px" class="tabular"><span class="pd-heat ${isPull ? 'up' : 'dn'}" style="width:${barW}%"></span><b style="position:relative;z-index:1">${r.pts.toFixed(2)}</b></td>
                     </tr>`;
-                  }).join('') : `<tr><td colspan="4" class="txt-dim" style="text-align:center;padding:18px">No ${isPull ? 'pullers' : 'draggers'} right now.</td></tr>`}</tbody>
+      }).join('') : `<tr><td colspan="4" class="txt-dim" style="text-align:center;padding:18px">No ${isPull ? 'pullers' : 'draggers'} right now.</td></tr>`}</tbody>
                 </table>
               </div>
             </div>`;
-          return `<div id="mvPd" class="pd-compare">${renderSide(pullAll, true)}${renderSide(dragAll, false)}</div>`;
-        })()}
+      return `<div id="mvPd" class="pd-compare">${renderSide(pullAll, true)}${renderSide(dragAll, false)}</div>`;
+    })()}
         </div>
 
         <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'flow' ? 'on' : ''}">
@@ -4729,8 +4967,8 @@
             <div class="vf-tile"><span>Est. Sell Turnover</span><b class="tabular txt-loss">₹${vf.sellTurnoverCr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr</b><small>Total: ₹${vf.totalTurnoverCr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr</small></div>
             <div class="vf-tile"><span>Weighted Pressure</span><b class="tabular ${vf.buyPressurePct >= 58 ? 'txt-win' : vf.buyPressurePct <= 42 ? 'txt-loss' : 'txt-amber'}">${vf.buyPressurePct}% Buy</b><small>${vf.absorbCount} absorbing · ${vf.rejectCount} rejecting</small></div>
             ${vf.delta ? `<div class="vf-tile"><span>Fresh Δ (${vf.delta.mins}m)</span><b class="tabular ${vf.delta.buyPct >= 60 ? 'txt-win' : vf.delta.buyPct <= 40 ? 'txt-loss' : 'txt-amber'}">${vf.delta.buyPct}% Buy</b><small>₹${vf.delta.buyCr.toFixed(0)}Cr↑ / ₹${vf.delta.sellCr.toFixed(0)}Cr↓ (${vf.delta.spotChg >= 0 ? '+' : ''}${vf.delta.spotChg}p)</small></div>`
-              : vf.hasDepth ? `<div class="vf-tile"><span>Orderbook Depth</span><b class="tabular ${vf.depthRatio >= 1.15 ? 'txt-win' : vf.depthRatio <= 0.85 ? 'txt-loss' : ''}">${vf.depthRatio ? vf.depthRatio.toFixed(2) + '×' : '—'}</b><small>Bid ${fmtOI(vf.bidQty)} / Ask ${fmtOI(vf.askQty)}</small></div>`
-              : `<div class="vf-tile"><span>Fresh Δ Volume</span><b class="tabular txt-dim">Waiting…</b><small>Fetch again in 1–2 min (or enable Auto 2m)</small></div>`}
+        : vf.hasDepth ? `<div class="vf-tile"><span>Orderbook Depth</span><b class="tabular ${vf.depthRatio >= 1.15 ? 'txt-win' : vf.depthRatio <= 0.85 ? 'txt-loss' : ''}">${vf.depthRatio ? vf.depthRatio.toFixed(2) + '×' : '—'}</b><small>Bid ${fmtOI(vf.bidQty)} / Ask ${fmtOI(vf.askQty)}</small></div>`
+            : `<div class="vf-tile"><span>Fresh Δ Volume</span><b class="tabular txt-dim">Waiting…</b><small>Fetch again in 1–2 min (or enable Auto 2m)</small></div>`}
           </div>
           <div class="mv-bar" style="height:13px;margin:11px 0 5px"><i class="pull" style="width:${vf.buyPressurePct}%"></i><i class="drag" style="width:${vf.sellPressurePct}%"></i></div>
           <div style="display:flex;justify-content:space-between;font-size:.68rem;margin-bottom:11px" class="txt-dim"><span>Buy Volume Pressure: <b class="txt-win">${vf.buyPressurePct}%</b></span><span>Sell Volume Pressure: <b class="txt-loss">${vf.sellPressurePct}%</b></span></div>
@@ -4793,9 +5031,9 @@
         </div>
 
         ${(function () {
-          const hwOpts = mv.stocks.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0));
-          const selSym = ui.movers.calcSym || (hwOpts[0] && hwOpts[0].symbol) || '';
-          return `<div id="mvCalc" class="card" style="margin-bottom:16px">
+      const hwOpts = mv.stocks.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0));
+      const selSym = ui.movers.calcSym || (hwOpts[0] && hwOpts[0].symbol) || '';
+      return `<div id="mvCalc" class="card" style="margin-bottom:16px">
             <div class="sec-h" style="margin-top:0;margin-bottom:10px">
               <h2><i class="fas fa-calculator txt-amber"></i> Breakout Move Calculator <span class="sub">Estimate ${label} point impact if a heavyweight moves</span></h2>
               <span class="tag">${label} Live: ₹${mv.spot.ltp.toLocaleString('en-IN')}</span>
@@ -4807,7 +5045,7 @@
             </div>
             <div class="pd-calc-out" id="pdCalcOut"></div>
           </div>`;
-        })()}
+    })()}
         </div>
 
         <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'all' ? 'on' : ''}">
@@ -4839,14 +5077,14 @@
       <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'all' ? 'on' : ''}">
       <div id="mvNews" class="card" style="margin-top:16px">
         ${(function () {
-          const nd = ui.movers.newsData;
-          const nf = ui.movers.newsFilter || 'all';
-          let items = (nd && Array.isArray(nd.items)) ? nd.items.slice() : [];
-          if (nf === 'RESULTS') items = items.filter(x => x.category === 'RESULTS');
-          else if (nf === 'MACRO') items = items.filter(x => x.category === 'MACRO');
-          else if (nf === 'BULLISH') items = items.filter(x => x.bias === 'BULLISH');
-          else if (nf === 'BEARISH') items = items.filter(x => x.bias === 'BEARISH');
-          return `
+      const nd = ui.movers.newsData;
+      const nf = ui.movers.newsFilter || 'all';
+      let items = (nd && Array.isArray(nd.items)) ? nd.items.slice() : [];
+      if (nf === 'RESULTS') items = items.filter(x => x.category === 'RESULTS');
+      else if (nf === 'MACRO') items = items.filter(x => x.category === 'MACRO');
+      else if (nf === 'BULLISH') items = items.filter(x => x.bias === 'BULLISH');
+      else if (nf === 'BEARISH') items = items.filter(x => x.bias === 'BEARISH');
+      return `
             <div class="sec-h" style="margin-top:0">
               <h2><i class="fas fa-newspaper txt-amber"></i> News, Results &amp; Catalysts <span class="sub">Why stocks &amp; ${label} are moving</span></h2>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -4869,7 +5107,7 @@
               </a>`).join('') : '<p class="txt-dim" style="font-size:.76rem">No headlines match this filter.</p>'}</div>
             ` : `<p class="txt-dim" style="font-size:.76rem">Click <b>Load ${label} News</b> for index catalysts, or click <b>any stock name</b> above (HDFCBANK, RELIANCE, INFY…) to check its earnings, deals &amp; rating news right away.</p>`}
           `;
-        })()}
+    })()}
       </div>
       </div>
 `;
@@ -5352,13 +5590,13 @@
       });
     }
     return Object.keys(seen)
-      .filter(d => (seen[d].length >= 2) || ((candleByDate[d] || 0) >= 3))
-      .sort().reverse()
-      .map(d => ({
-        date: d,
-        hist: seen[d].slice().sort((a, b) => a.slot.localeCompare(b.slot)),
-        candleCount: candleByDate[d] || 0
-      }));
+        .filter(d => (seen[d].length >= 2) || ((candleByDate[d] || 0) >= 3))
+        .sort().reverse()
+        .map(d => ({
+          date: d,
+          hist: seen[d].slice().sort((a, b) => a.slot.localeCompare(b.slot)),
+          candleCount: candleByDate[d] || 0
+        }));
   }
 
   function runBotDayReplay(dateArg) {
@@ -5728,8 +5966,8 @@
       const thetaPerBar = (isExp ? thetaPerMinExp : thetaPerMinBase) * barMins;
       // Scale estimated ATM straddle realistically from prior day's spot range (clamped)
       const stradBase = underlying === 'BANKNIFTY'
-        ? Math.max(280, Math.min(820, round2(prevRange * 0.9)))
-        : Math.max(120, Math.min(340, round2(prevRange * 0.95)));
+          ? Math.max(280, Math.min(820, round2(prevRange * 0.9)))
+          : Math.max(120, Math.min(340, round2(prevRange * 0.95)));
       let runH = -Infinity, runL = Infinity;
       targetBots.forEach(def => { bsMap[def.id].dayTrades = 0; bsMap[def.id].dayNet = 0; });
 
@@ -5929,16 +6167,16 @@
         </div>
         <div class="chart-box sm" style="margin-bottom:14px"><canvas id="botLeaderChart"></canvas></div>
         ${(function () {
-          const ev = ui.botLastEval;
-          if (!ev || !ev.reasons) return '';
-          return `<div class="ins-item" style="margin-bottom:12px;flex-direction:column;align-items:stretch;gap:6px">
+      const ev = ui.botLastEval;
+      if (!ev || !ev.reasons) return '';
+      return `<div class="ins-item" style="margin-bottom:12px;flex-direction:column;align-items:stretch;gap:6px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <b style="font-size:.78rem"><i class="fas fa-stethoscope txt-amber"></i> Last ${ev.ignoreClock ? 'Test-Run' : 'Bot Check'} (${new Date(ev.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})</b>
               <span class="tag ${ev.entered ? 'win' : 'amber'}" style="font-size:.58rem">${ev.entered} entered · ${ev.exited} exited · ${ev.updated} repriced</span>
             </div>
             <div style="display:grid;gap:3px;font-size:.71rem">${BOT_DEFS.map(d => `<div><b>${esc(d.name)}:</b> <span class="${String(ev.reasons[d.id] || '').indexOf('ENTERED') === 0 ? 'txt-win' : 'txt-dim'}">${esc(ev.reasons[d.id] || '—')}</span></div>`).join('')}</div>
           </div>`;
-        })()}
+    })()}
         <div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Rank / Trader</th><th style="text-align:right">Equity</th><th style="text-align:right">Net P&amp;L</th><th style="text-align:right">ROI %</th><th style="text-align:right">Win Rate</th><th style="text-align:right">Open MTM</th><th>Status</th><th>Active</th></tr></thead>
           <tbody>${lb.map((r, i) => `<tr class="${r.isYou ? 'atm-row' : ''}">
@@ -5959,8 +6197,8 @@
         <div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Entered</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → LTP</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Open MTM</th><th>Entry Reason</th></tr></thead>
           <tbody>${openList.map(op => {
-            const mtm = round2(((op.ltp || op.entry) - op.entry) * op.qty);
-            return `<tr>
+      const mtm = round2(((op.ltp || op.entry) - op.entry) * op.qty);
+      return `<tr>
               <td class="tabular"><small>${esc(op.date || '')}<br><b>${esc(op.time || '—')}</b></small></td>
               <td><b>${esc(op.botName)}</b></td>
               <td class="tabular"><b>${esc(op.symbol)}</b><small class="txt-dim" style="display:block;font-size:.6rem">Qty ${op.qty}${op.entrySpot ? ` · Spot ${op.entrySpot}` : ''}</small></td>
@@ -5969,7 +6207,7 @@
               <td style="text-align:right;font-weight:800" class="tabular ${mtm >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(mtm, true)}</td>
               <td><small class="txt-dim">${esc(op.why || '—')}</small></td>
             </tr>`;
-          }).join('')}</tbody>
+    }).join('')}</tbody>
         </table></div>
       </div>` : ''}
 
@@ -5981,8 +6219,8 @@
         ${logs.length ? `<div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Date · Entry → Exit</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit ₹</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Entry Reason</th><th>Exit Reason</th></tr></thead>
           <tbody>${logs.map(t => {
-            const hold = fmtHoldMins(t.time, t.exitTime);
-            return `<tr>
+      const hold = fmtHoldMins(t.time, t.exitTime);
+      return `<tr>
               <td class="tabular"><small>${esc(t.date || '—')}<br><b>${esc(t.time || '—')}</b> → <b>${esc(t.exitTime || '—')}</b>${hold ? ` <span class="txt-dim">(${hold})</span>` : ''}</small></td>
               <td><b>${esc(t.botName)}</b></td>
               <td class="tabular">${esc(t.symbol)}${t.entrySpot ? `<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}${t.exitSpot ? `→${t.exitSpot}` : ''}</small>` : ''}</td>
@@ -5993,7 +6231,7 @@
               <td style="max-width:210px"><small class="txt-dim">${esc(t.why || '—')}</small></td>
               <td><span class="tag ${String(t.reason || '').indexOf('Target') >= 0 ? 'win' : String(t.reason || '').indexOf('SL') >= 0 ? 'loss' : ''}" style="font-size:.56rem">${esc(t.reason || '—')}</span></td>
             </tr>`;
-          }).join('')}</tbody>
+    }).join('')}</tbody>
         </table></div>` : `<div class="empty" style="padding:20px"><p>No bot trades closed yet. Bots auto-evaluate on every <b>Market Pulse</b> refresh during market hours (09:20–15:10 IST) — or click <b>Test-Run</b> to simulate immediately using current cached signals!</p></div>`}
       </div>
 
@@ -6062,9 +6300,9 @@
       </div>
 
       ${(function () {
-        const dates = getReplayableDates();
-        const rep = ui.botReplay;
-        return `<div class="card" style="margin-top:16px">
+      const dates = getReplayableDates();
+      const rep = ui.botReplay;
+      return `<div class="card" style="margin-top:16px">
           <div class="sec-h" style="margin-top:0">
             <div>
               <h2><i class="fas fa-clock-rotate-left txt-amber"></i> Single-Day Replay (All 7 Bots)</h2>
@@ -6095,8 +6333,8 @@
             ${rep.allTrades.length ? `<div class="tbl-wrap"><table class="tbl">
               <thead><tr><th>Entry → Exit</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit ₹</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Fees</th><th style="text-align:right">P&amp;L</th><th>Entry Reason</th><th>Exit Reason</th></tr></thead>
               <tbody>${rep.allTrades.map(t => {
-                const hold = fmtHoldMins(t.time, t.exitTime);
-                return `<tr>
+        const hold = fmtHoldMins(t.time, t.exitTime);
+        return `<tr>
                   <td class="tabular"><small><b>${esc(t.time)}</b> → <b>${esc(t.exitTime)}</b>${hold ? `<br><span class="txt-dim">${hold}</span>` : ''}</small></td>
                   <td><b>${esc(t.botName)}</b></td>
                   <td class="tabular">${esc(t.symbol)}${t.entrySpot ? `<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}→${t.exitSpot}</small>` : ''}</td>
@@ -6107,11 +6345,11 @@
                   <td style="max-width:210px"><small class="txt-dim">${esc(t.why || '—')}</small></td>
                   <td><span class="tag ${String(t.reason).indexOf('Target') >= 0 ? 'win' : String(t.reason).indexOf('SL') >= 0 ? 'loss' : ''}" style="font-size:.55rem">${esc(t.reason)}</span></td>
                 </tr>`;
-              }).join('')}</tbody>
+      }).join('')}</tbody>
             </table></div>` : `<div class="txt-dim" style="font-size:.76rem">${esc(rep.zeroReason || `No bots triggered entries on ${rep.date} (choppy/flat bars).`)}</div>`}
           ` : `<div class="empty" style="padding:18px"><p>${dates.length ? 'Select a saved date and click <b>Replay Day</b> to simulate every 15-minute bar across all 7 bots!' : 'Fetch Market Pulse candles (3+ 15m bars) or log 2+ 15-min PCR snapshots (turn <b>Auto 15m ON</b>) — then replay the entire day anytime!'}</p></div>`}
         </div>`;
-      })()}
+    })()}
     `;
   }
 
@@ -6185,9 +6423,9 @@
         <div class="card">
           <div class="sec-h" style="margin-top:0"><h2>Open Paper Positions (${pp.open.length})</h2><span class="tag ${st.openMtm >= 0 ? 'win' : 'loss'}">${fmtINR(st.openMtm, true)}</span></div>
           ${pp.open.length ? pp.open.map(p => {
-            const mtm = round2(((p.ltp || p.entry) - p.entry) * p.qty);
-            const pct = p.entry ? round2((((p.ltp || p.entry) - p.entry) / p.entry) * 100) : 0;
-            return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:8px">
+      const mtm = round2(((p.ltp || p.entry) - p.entry) * p.qty);
+      const pct = p.entry ? round2((((p.ltp || p.entry) - p.entry) / p.entry) * 100) : 0;
+      return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:8px">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                 <div><b>${esc(p.symbol)}</b> <span class="tag ${p.optType === 'PE' ? 'loss' : 'win'}" style="font-size:.55rem">${p.lots}L (${p.qty})</span><div class="txt-dim" style="font-size:.7rem">Entry ₹${p.entry} · LTP <b>₹${p.ltp || p.entry}</b> · ${p.sl ? 'SL ₹' + p.sl : 'No SL'} · ${p.target ? 'T ₹' + p.target : 'No Tgt'}</div></div>
                 <div style="text-align:right"><b class="tabular ${mtm >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.02rem">${fmtINR(mtm, true)}</b><div class="tabular txt-dim" style="font-size:.68rem">${pct >= 0 ? '+' : ''}${pct}%</div></div>
@@ -6197,7 +6435,7 @@
                 <button type="button" class="btn sm" onclick="TK.exitPaperPositionCustom('${esc(p.id)}')">Custom Exit</button>
               </div>
             </div>`;
-          }).join('') : `<div class="empty" style="padding:26px"><i class="fas fa-flask txt-dim"></i><p>No open paper trades. Place a simulated CE/PE buy on the left or tap <b>Paper Buy</b> on Market Pulse.</p></div>`}
+    }).join('') : `<div class="empty" style="padding:26px"><i class="fas fa-flask txt-dim"></i><p>No open paper trades. Place a simulated CE/PE buy on the left or tap <b>Paper Buy</b> on Market Pulse.</p></div>`}
         </div>
       </div>
 
@@ -6276,12 +6514,12 @@
         <button type="button" class="btn prim sm" onclick="TK.openTradeModal(null,'${iso}')"><i class="fas fa-plus"></i> Add</button>
       </div>
       ${(function () {
-        const dp = getDayPlanStatus(iso);
-        const meta = dp ? getPmMeta(dp.dir) : null;
-        if (!dp) {
-          return `<div class="ins-item" style="justify-content:space-between;align-items:center"><div style="display:flex;gap:10px;align-items:center"><span class="ico sm amber"><i class="fas fa-compass"></i></span><div><b>No Pre-Market Plan</b><span>Add your morning view to validate these trades.</span></div></div><button type="button" class="btn sm" onclick="TK.openPreMarketModal('${iso}')">+ Plan</button></div>`;
-        }
-        return `<div class="pm-card ${dp.against > 0 ? 'is-bad' : ''}" style="margin:0;padding:11px 12px">
+      const dp = getDayPlanStatus(iso);
+      const meta = dp ? getPmMeta(dp.dir) : null;
+      if (!dp) {
+        return `<div class="ins-item" style="justify-content:space-between;align-items:center"><div style="display:flex;gap:10px;align-items:center"><span class="ico sm amber"><i class="fas fa-compass"></i></span><div><b>No Pre-Market Plan</b><span>Add your morning view to validate these trades.</span></div></div><button type="button" class="btn sm" onclick="TK.openPreMarketModal('${iso}')">+ Plan</button></div>`;
+      }
+      return `<div class="pm-card ${dp.against > 0 ? 'is-bad' : ''}" style="margin:0;padding:11px 12px">
           <div class="pm-head" style="margin-bottom:8px">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><i class="fas fa-compass txt-amber"></i><b style="font-size:.82rem">Game Plan</b>${meta ? `<span class="tag ${meta.cls}">${esc(meta.short)}</span>` : ''}${dp.against > 0 ? `<span class="tag loss">${dp.against} vs plan</span>` : dp.aligned > 0 ? `<span class="tag win">${dp.aligned}/${dp.total} aligned</span>` : ''}</div>
             <button type="button" class="btn sm" style="padding:4px 9px;font-size:.7rem" onclick="TK.openPreMarketModal('${iso}')"><i class="fas fa-pen"></i> Edit</button>
@@ -6292,14 +6530,14 @@
             ${dp.plan.focus ? `<div><span class="txt-dim">Setup:</span> <b>${esc(dp.plan.focus)}</b></div>` : ''}
           </div>
         </div>`;
-      })()}
+    })()}
       ${(function(){ var ds = buildLiveDaySignals(iso).filter(x => x.level === 'stop' || x.level === 'warn'); return ds.length ? `<div style="margin-bottom:8px">${renderSignalList(ds, true)}</div>` : ''; })()}
       <div><h3 style="font-size:.82rem;margin-bottom:8px">Trades</h3>
         ${trades.length ? trades.map(t => {
-          const pv = validateTradeAgainstPlan(t, plan);
-          const pTag = pv.status === 'against' ? ` <span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}">Vs Plan ✗</span>` : pv.status === 'aligned' ? ` <span class="tag win" style="font-size:.58rem" title="${esc(pv.reason)}">Plan ✓</span>` : '';
-          return `<div class="row-item" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="ico sm ${t.optType === 'PE' ? 'pink' : 'sky'}">${esc(t.optType)}</span><div class="ri-m"><b>${esc(t.symbol)}${pTag}</b><small>${esc(t.side || 'BUY')} · ${esc(t.time || '—')}${t.exitTime ? '→' + esc(t.exitTime) : ''} · ${esc(t.grade || '')}</small></div><b class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</b></div>`;
-        }).join('') : '<p class="txt-dim" style="font-size:.79rem">No trades logged.</p>'}
+      const pv = validateTradeAgainstPlan(t, plan);
+      const pTag = pv.status === 'against' ? ` <span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}">Vs Plan ✗</span>` : pv.status === 'aligned' ? ` <span class="tag win" style="font-size:.58rem" title="${esc(pv.reason)}">Plan ✓</span>` : '';
+      return `<div class="row-item" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><span class="ico sm ${t.optType === 'PE' ? 'pink' : 'sky'}">${esc(t.optType)}</span><div class="ri-m"><b>${esc(t.symbol)}${pTag}</b><small>${esc(t.side || 'BUY')} · ${esc(t.time || '—')}${t.exitTime ? '→' + esc(t.exitTime) : ''} · ${esc(t.grade || '')}</small></div><b class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</b></div>`;
+    }).join('') : '<p class="txt-dim" style="font-size:.79rem">No trades logged.</p>'}
       </div>
       <div><h3 style="font-size:.82rem;margin-bottom:4px">Daily Rule Checklist</h3><div class="txt-dim" style="font-size:.69rem;margin-bottom:8px">Tap to cycle: Unmarked → Followed ✓ → Broken ✗</div>
         ${state.rules.map(r => `<div class="rule-card ${log[r.id] === true ? 'checked' : log[r.id] === false ? 'broken' : ''}" style="padding:9px 11px;margin-bottom:6px;cursor:pointer" onclick="TK.cycleRule('${iso}','${r.id}')"><span class="rule-chk"><i class="fas ${log[r.id] === false ? 'fa-xmark' : 'fa-check'}"></i></span><div style="flex:1;min-width:0"><b style="font-size:.8rem">${esc(r.title)}</b><small class="txt-dim" style="display:block;font-size:.67rem">${esc(r.cat)} · +${r.xp} / -${r.penalty} XP</small></div></div>`).join('')}
@@ -6340,16 +6578,16 @@
 
 
       ${(function () {
-        const sa = detectLossSizeAsymmetry(trades);
-        const chop = detectSidewaysChopDays(trades);
-        const av = detectAveraging(trades);
-        const wl = detectWhipsawLoops(trades);
-        const re = detectSameSideReentries(trades);
-        const pms = calcPrePlanStats(trades);
-        const gtr = detectGreenToRed(trades);
-        const todaySigs = buildLiveDaySignals(localDay());
-        const holdBad = s.avgHoldWin != null && s.avgHoldLoss != null && s.avgHoldLoss > s.avgHoldWin * 1.15;
-        return `
+      const sa = detectLossSizeAsymmetry(trades);
+      const chop = detectSidewaysChopDays(trades);
+      const av = detectAveraging(trades);
+      const wl = detectWhipsawLoops(trades);
+      const re = detectSameSideReentries(trades);
+      const pms = calcPrePlanStats(trades);
+      const gtr = detectGreenToRed(trades);
+      const todaySigs = buildLiveDaySignals(localDay());
+      const holdBad = s.avgHoldWin != null && s.avgHoldLoss != null && s.avgHoldLoss > s.avgHoldWin * 1.15;
+      return `
           <div class="sec-h" style="margin-top:4px">
             <h2><i class="fas fa-triangle-exclamation txt-loss"></i> Losing Pattern Radar &amp; Live Signals <span class="sub">Auto-detected from your trade history</span></h2>
             <button type="button" class="sec-link" onclick="TK.nav('coach')">Open Full Mistake Coach →</button>
@@ -6392,7 +6630,7 @@
             <button type="button" class="pat-tile ${holdBad ? 'bad' : ''}" onclick="TK.nav('coach')"><span>Hold Win / Loss</span><b class="${holdBad ? 'txt-loss' : ''}">${s.avgHoldWin != null ? s.avgHoldWin + 'm' : '—'} / ${s.avgHoldLoss != null ? s.avgHoldLoss + 'm' : '—'}</b><small>${holdBad ? 'Holding losers longer!' : 'Healthy hold ratio'}</small></button>
           </div>
         `;
-      })()}
+    })()}
 
       <div class="card" style="margin-bottom:15px">
         <div class="sec-h" style="margin-top:0"><h2>CE vs PE × Time-Slot Matrix <span class="sub">Pinpoint your exact sweet spot</span></h2></div>
@@ -6444,9 +6682,9 @@
       </div>
 
       ${(function () {
-        const pd = calcPropDeskAudit(trades);
-        if (!pd) return '';
-        return `
+      const pd = calcPropDeskAudit(trades);
+      if (!pd) return '';
+      return `
           <div class="sec-h" style="margin-top:26px"><h2><i class="fas fa-building-columns txt-amber"></i> Institutional Prop Desk Audit <span class="sub">Van Tharp SQN · Half-Kelly · Monte Carlo · Execution Quality</span></h2></div>
 
           <div class="prop-kpis">
@@ -6490,7 +6728,7 @@
             </div>
           </div>
         `;
-      })()}`;
+    })()}`;
     drawBarChart('timeChart', slots.map(x => x.label), slots.map(x => round2(x.net)));
     drawBarChart('dowChart', dows.map(x => x.name), dows.map(x => round2(x.net)));
     drawSizePnlScatter(state.trades);
@@ -6528,10 +6766,10 @@
       <div class="card">
         <div class="sec-h" style="margin-top:0"><h2>Import History</h2></div>
         ${state.imports.length ? state.imports.map(i => {
-          const stList = getSheetTrades(i);
-          const unrev = stList.filter(isUnreviewed).length;
-          return `<div class="row-item" style="flex-wrap:wrap"><span class="ico sm emerald"><i class="fas fa-file-excel"></i></span><div class="ri-m"><b>${esc(i.name)} ${i.driveFileId ? '<span class="tag win" style="margin-left:4px"><i class="fab fa-google-drive"></i> Drive</span>' : ''} ${unrev ? `<span class="tag amber">${unrev} to tag</span>` : stList.length ? '<span class="tag win">Reviewed ✓</span>' : ''}</b><small>${stList.length || i.rows} trades · ${fmtDate((i.at || '').split('T')[0])}${i.folderPath ? ' · ' + esc(i.folderPath) : ''}</small></div><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="btn prim sm" onclick="TK.openSheetReview('${esc(i.id)}')"><i class="fas fa-pen-to-square"></i> Edit Sheet</button>${i.driveFileId ? `<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.74rem" title="Download from Drive" onclick="TK.downloadDriveFile('${esc(i.driveFileId)}','${esc(i.name)}')"><i class="fas fa-download"></i></button>` : ''}<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.72rem" title="Delete sheet & trades" onclick="TK.deleteImportSheet('${esc(i.id)}')"><i class="fas fa-trash"></i></button><b class="tabular ${i.pnl >= 0 ? 'txt-win' : 'txt-loss'}" style="min-width:74px;text-align:right">${fmtINR(i.pnl, true)}</b></div></div>`;
-        }).join('') : '<p class="txt-dim">No sheets imported yet.</p>'}
+      const stList = getSheetTrades(i);
+      const unrev = stList.filter(isUnreviewed).length;
+      return `<div class="row-item" style="flex-wrap:wrap"><span class="ico sm emerald"><i class="fas fa-file-excel"></i></span><div class="ri-m"><b>${esc(i.name)} ${i.driveFileId ? '<span class="tag win" style="margin-left:4px"><i class="fab fa-google-drive"></i> Drive</span>' : ''} ${unrev ? `<span class="tag amber">${unrev} to tag</span>` : stList.length ? '<span class="tag win">Reviewed ✓</span>' : ''}</b><small>${stList.length || i.rows} trades · ${fmtDate((i.at || '').split('T')[0])}${i.folderPath ? ' · ' + esc(i.folderPath) : ''}</small></div><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="btn prim sm" onclick="TK.openSheetReview('${esc(i.id)}')"><i class="fas fa-pen-to-square"></i> Edit Sheet</button>${i.driveFileId ? `<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.74rem" title="Download from Drive" onclick="TK.downloadDriveFile('${esc(i.driveFileId)}','${esc(i.name)}')"><i class="fas fa-download"></i></button>` : ''}<button type="button" class="icon-btn" style="width:30px;height:30px;font-size:.72rem" title="Delete sheet & trades" onclick="TK.deleteImportSheet('${esc(i.id)}')"><i class="fas fa-trash"></i></button><b class="tabular ${i.pnl >= 0 ? 'txt-win' : 'txt-loss'}" style="min-width:74px;text-align:right">${fmtINR(i.pnl, true)}</b></div></div>`;
+    }).join('') : '<p class="txt-dim">No sheets imported yet.</p>'}
       </div>`;
   }
 
@@ -6754,7 +6992,7 @@
     saveState(); ui.pendingRows = null; ui.pendingHeaders = []; ui.pendingFileMeta = null;
     if (rawMeta && isCloudConfigured() && TK_API.token && navigator.onLine !== false) {
       TK_API.uploadFile({ name: rawMeta.name, mimeType: rawMeta.mimeType, base64: rawMeta.base64, category: 'Imports', uploadedAt: impEntry.at })
-        .then(res => { if (res && res.success && res.fileId) { impEntry.driveFileId = res.fileId; impEntry.folderPath = res.folderPath || ''; saveState(); toast('Sheet archived to Google Drive!', 'win'); } }).catch(() => {});
+          .then(res => { if (res && res.success && res.fileId) { impEntry.driveFileId = res.fileId; impEntry.folderPath = res.folderPath || ''; saveState(); toast('Sheet archived to Google Drive!', 'win'); } }).catch(() => {});
     }
     fireConfetti();
     toast(`Imported ${added} ${useFIFO ? 'paired ' : ''}trades — tag decisions below!`, 'win');
@@ -6789,13 +7027,13 @@
         <div class="yr-prog" style="margin-top:11px"><i style="width:${Math.max(0, Math.min(100, Math.round((totalDone / Math.max(1, totalGoal)) * 100)))}%"></i></div>
       </div>
       <div class="grid-3" style="margin-bottom:18px">${sorted.map(t => {
-        const td = yearTradingDays(t.year, t.holidays);
-        const done = round2(state.trades.filter(x => x.date.startsWith(String(t.year))).reduce((a, b) => a + b.pnl, 0));
-        const pct = Math.max(0, Math.min(100, Math.round((done / Math.max(1, t.target)) * 100)));
-        const leftAmt = Math.max(0, t.target - done);
-        const dailyRem = td.remaining > 0 ? Math.round(leftAmt / td.remaining) : Math.round(t.target / td.total);
-        const remMonths = Math.max(1, td.remaining / 21.6);
-        return `<div class="yr-card ${t.year === curYear ? 'current' : ''} ${pct >= 100 ? 'done' : ''}">
+      const td = yearTradingDays(t.year, t.holidays);
+      const done = round2(state.trades.filter(x => x.date.startsWith(String(t.year))).reduce((a, b) => a + b.pnl, 0));
+      const pct = Math.max(0, Math.min(100, Math.round((done / Math.max(1, t.target)) * 100)));
+      const leftAmt = Math.max(0, t.target - done);
+      const dailyRem = td.remaining > 0 ? Math.round(leftAmt / td.remaining) : Math.round(t.target / td.total);
+      const remMonths = Math.max(1, td.remaining / 21.6);
+      return `<div class="yr-card ${t.year === curYear ? 'current' : ''} ${pct >= 100 ? 'done' : ''}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start">
             <div><div style="display:flex;align-items:center;gap:6px"><h2 style="font-size:1.3rem">${t.year}</h2>${t.year === curYear ? '<span class="tag accent">CURRENT</span>' : pct >= 100 ? '<span class="tag win">HIT!</span>' : ''}${done < 0 ? '<span class="tag loss">DEFICIT</span>' : ''}</div><div class="txt-dim" style="font-size:.75rem">${esc(t.label || 'Annual goal')}</div></div>
             <div style="display:flex;gap:4px"><button type="button" class="icon-btn" style="width:29px;height:29px;font-size:.7rem" onclick="TK.openTargetModal('${t.id}')"><i class="fas fa-pen"></i></button><button type="button" class="icon-btn" style="width:29px;height:29px;font-size:.7rem" onclick="TK.deleteTarget('${t.id}')"><i class="fas fa-trash"></i></button></div>
@@ -6809,7 +7047,7 @@
           </div>
           <div class="txt-dim" style="font-size:.69rem;display:flex;justify-content:space-between;align-items:center;gap:6px"><span>${td.exact ? `Exact NSE list · ${td.holidays} hol (${td.upcomingHolidays} left)` : `Est. ${td.holidays} holidays (no NSE list for ${t.year})`}</span><button type="button" class="sec-link" style="font-size:.67rem" onclick="TK.openHolidaysModal(${t.year})">${td.exact ? 'View' : 'Add'}</button></div>
         </div>`;
-      }).join('')}</div>
+    }).join('')}</div>
       <div class="card">
         <div class="sec-h" style="margin-top:0"><h2>What-If Edge Simulator</h2><span class="tag ${projYr >= 0 ? 'win' : 'loss'}">Projected: ${fmtShortINR(projYr)} / yr</span></div>
         <div class="grid-3">
@@ -6838,8 +7076,8 @@
       </div>
       <div class="sec-h" style="margin-top:4px"><h2>Checklist for ${fmtDate(iso)}</h2><button type="button" class="chip" onclick="TK.markAllRules('${iso}',true)">Check All ✓</button></div>
       ${state.rules.map(r => {
-        const st = calcRuleStreak(r.id), imp = calcRuleImpact(state.trades, r.id), v = log[r.id];
-        return `<div class="rule-card ${v === true ? 'checked' : v === false ? 'broken' : ''}">
+      const st = calcRuleStreak(r.id), imp = calcRuleImpact(state.trades, r.id), v = log[r.id];
+      return `<div class="rule-card ${v === true ? 'checked' : v === false ? 'broken' : ''}">
           <button type="button" class="rule-chk" onclick="TK.cycleRule('${iso}','${r.id}')"><i class="fas ${v === false ? 'fa-xmark' : 'fa-check'}"></i></button>
           <div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b style="font-size:.88rem">${esc(r.title)}</b><span class="tag">${esc(r.cat)}</span><span class="tag amber"><i class="fas fa-fire"></i> ${st.cur}d</span><span class="tag">${st.pct}%</span></div>
             <div class="txt-dim" style="font-size:.72rem;margin-top:3px">+${r.xp} / -${r.penalty} XP · Followed: <b class="txt-win">${imp.okCnt ? fmtINR(imp.okAvg, true) + '/d' : '—'}</b> · Broken: <b class="txt-loss">${imp.noCnt ? fmtINR(imp.noAvg, true) + '/d' : '—'}</b></div>
@@ -6847,7 +7085,7 @@
           </div>
           <div style="display:flex;gap:5px;flex-shrink:0"><button type="button" class="btn win-btn sm" onclick="TK.setRuleStatus('${iso}','${r.id}',true)">Followed</button><button type="button" class="btn loss-btn sm" onclick="TK.setRuleStatus('${iso}','${r.id}',false)">Broke</button><button type="button" class="icon-btn" style="width:29px;height:29px;font-size:.7rem" onclick="TK.deleteRule('${r.id}')"><i class="fas fa-trash"></i></button></div>
         </div>`;
-      }).join('')}`;
+    }).join('')}`;
   }
 
   /* ===================== 7. REWARDS & GAMIFICATION ===================== */
@@ -6915,8 +7153,8 @@
         <input id="jSearchInp" type="search" value="${esc(ui.jQuery)}" placeholder="Filter symbol, mistake, reason…" oninput="TK.setJQuery(this.value)" style="margin-left:auto;min-width:200px;padding:7px 12px;border-radius:999px;border:1px solid var(--line-s);background:var(--surface-2);font-size:.8rem;outline:none">
       </div>
       <div class="card" style="padding:10px 14px">${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:28px"><input type="checkbox" class="row-chk" ${list.length && list.every(t => ui.selectedIds[t.id]) ? 'checked' : ''} onchange="TK.toggleSelectAll(this.checked)"></th><th>Date</th><th>Symbol</th><th>Decision / Mistake</th><th>Grade</th><th>Reason / Note</th><th style="text-align:right">Net P&amp;L</th></tr></thead><tbody>${list.map(t => {
-        const badDec = ['Impulsive', 'FOMO', 'Revenge', 'Boredom', 'Averaged Down'].includes(t.decision);
-        return `<tr>
+      const badDec = ['Impulsive', 'FOMO', 'Revenge', 'Boredom', 'Averaged Down'].includes(t.decision);
+      return `<tr>
           <td><input type="checkbox" class="row-chk" ${ui.selectedIds[t.id] ? 'checked' : ''} onchange="TK.toggleSelectOne('${t.id}',this.checked)"></td>
           <td class="tabular" style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')">${fmtDate(t.date)}<div class="txt-dim" style="font-size:.66rem">${esc(t.time || '—')}</div></td>
           <td style="cursor:pointer" onclick="TK.openTradeModal('${t.id}')"><b>${esc(t.symbol)}</b><div><span class="tag ${t.optType === 'PE' ? 'pink' : t.optType === 'CE' ? 'sky' : ''}" style="font-size:.6rem;padding:1px 6px">${esc(t.side || 'BUY')} ${esc(t.optType)}</span>${(function(){var e=t.expiryDate||parseExpiryFromSymbol(t.symbol,t.date);return e?` <span class="tag amber" style="font-size:.58rem;padding:1px 5px">Exp ${e.slice(5)}</span>`:'';})()} ${(t.shotData || t.shotDriveId) ? '<i class="fas fa-image txt-amber" style="margin-left:4px"></i>' : ''}</div></td>
@@ -6925,7 +7163,7 @@
           <td style="cursor:pointer;max-width:210px;font-size:.73rem;color:var(--dim)" onclick="TK.openTradeModal('${t.id}')">${esc((t.reason || t.notes || '—').slice(0, 70))}</td>
           <td style="text-align:right;font-weight:800;cursor:pointer" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}" onclick="TK.openTradeModal('${t.id}')">${fmtINR(t.pnl, true)}</td>
         </tr>`;
-      }).join('')}</tbody></table></div>` : '<div class="empty"><i class="fas fa-book-open"></i><h3>No matching trades</h3></div>'}</div>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty"><i class="fas fa-book-open"></i><h3>No matching trades</h3></div>'}</div>`;
   }
 
 
@@ -7047,20 +7285,20 @@
 
 
       ${(function () {
-        const av = detectAveraging(trades);
-        const wl = detectWhipsawLoops(trades);
-        const tilt = detectSizeTilt(trades);
-        const gtr = detectGreenToRed(trades);
-        const obs = detectStrikeObsession(trades);
-        const ft = detectFirstTradeAndDecay(trades);
-        return `
+      const av = detectAveraging(trades);
+      const wl = detectWhipsawLoops(trades);
+      const tilt = detectSizeTilt(trades);
+      const gtr = detectGreenToRed(trades);
+      const obs = detectStrikeObsession(trades);
+      const ft = detectFirstTradeAndDecay(trades);
+      return `
           <div class="sec-h"><h2>Auto-Detected Behavioral Patterns <span class="sub">Zero manual tagging required</span></h2></div>
 
           <div class="card" style="margin-bottom:16px">
             ${(function () {
-              const pms = calcPrePlanStats(trades);
-              const totalP = pms.aligned.length + pms.against.length;
-              return `
+        const pms = calcPrePlanStats(trades);
+        const totalP = pms.aligned.length + pms.against.length;
+        return `
                 <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-compass txt-amber"></i> Pre-Market Plan vs Actual Execution</h2><div style="display:flex;gap:6px;flex-wrap:wrap">${pms.adherencePct != null ? `<span class="tag ${pms.adherencePct >= 75 ? 'win' : 'loss'}">${pms.adherencePct}% Adherence</span>` : ''}<button type="button" class="btn sm" onclick="TK.openPrePlanHistory()">Plan History (${pms.plannedDays})</button></div></div>
                 ${totalP ? `
                   <div class="wf-grid" style="margin-bottom:12px">
@@ -7071,12 +7309,12 @@
                   ${pms.violations.length ? `<div class="txt-dim" style="font-size:.74rem;margin-bottom:8px"><b>Trades that fought your morning view</b> (worst first):</div>${pms.violations.slice(0, 6).map(v => `<div class="ins-item" style="margin-bottom:7px;border-color:rgba(var(--loss-rgb),.32);cursor:pointer" onclick="TK.openTradeModal('${v.trade.id}')"><span class="ico sm loss"><i class="fas fa-compass"></i></span><div style="flex:1;min-width:0"><b>${esc(v.trade.symbol)} · ${fmtDate(v.trade.date)}</b><span>${esc(v.check.reason)}</span></div><b class="tabular ${v.trade.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(v.trade.pnl, true)}</b></div>`).join('')}` : `<div class="ins-item" style="border-color:rgba(var(--win-rgb),.35)"><span class="ico sm win"><i class="fas fa-circle-check"></i></span><div><b>100% faithful to your morning plans!</b><span>Every trade taken on planned days respected your pre-market direction.</span></div></div>`}
                 ` : `<div class="empty" style="padding:20px"><i class="fas fa-compass"></i><h3>No planned-day trades to validate yet</h3><p>Save a Pre-Market Game Plan (on Home or any date in Calendar) and TradeKeep will automatically compare your trades against your morning bias.</p><button type="button" class="btn sm prim" style="margin-top:8px" onclick="TK.openPreMarketModal()">+ Set Today’s Game Plan</button></div>`}
               `;
-            })()}
+      })()}
             ${(function () {
-              const hl = analyzeDayHLSweep(mp);
-              if (!hl) return '';
-              const a = hl.active;
-              return `<div class="smc-plan-box" style="margin-top:8px;border-color:${a ? (a.side === 'CE' ? 'rgba(var(--win-rgb),.45)' : 'rgba(var(--loss-rgb),.45)') : 'var(--line-s)'}">
+        const hl = analyzeDayHLSweep(mp);
+        if (!hl) return '';
+        const a = hl.active;
+        return `<div class="smc-plan-box" style="margin-top:8px;border-color:${a ? (a.side === 'CE' ? 'rgba(var(--win-rgb),.45)' : 'rgba(var(--loss-rgb),.45)') : 'var(--line-s)'}">
                 <div class="pm-head" style="margin-bottom:6px">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <span class="tag ${a ? (a.side === 'CE' ? 'win' : 'loss') : 'amber'}">${a ? (a.side === 'CE' ? 'DAY LOW GRAB → CE' : 'DAY HIGH GRAB → PE') : 'WATCHING DAY H/L'}</span>
@@ -7092,7 +7330,7 @@
                     <div><span>Rev Target</span><b class="tabular txt-win">${a.t1} / ${a.t2}</b></div>
                   </div>` : `<div class="txt-dim" style="font-size:.73rem">No 1-bar wick reject or 2-bar sweep-and-close-back grab of Day H/L or PDH/PDL in the last 14 candles. Bot #7 waits for liquidity grabs before reversing.</div>`}
               </div>`;
-            })()}
+      })()}
           </div>
 
           <div class="grid-2" style="margin-bottom:16px">
@@ -7164,14 +7402,14 @@
             </div>
           </div>
           ${(function () {
-            const re = detectSameSideReentries(trades);
-            const cd = detectCooldownEdge(trades);
-            const aw = detectAfterWinBehavior(trades);
-            const hg = detectPrevDayHangover(trades);
-            const sr = detectSessionReversal(trades);
-            const wc = detectWeeklyCycle(trades);
-            const maxCdWr = Math.max(100, ...cd.rows.map(r => r.wr || 0));
-            return `
+        const re = detectSameSideReentries(trades);
+        const cd = detectCooldownEdge(trades);
+        const aw = detectAfterWinBehavior(trades);
+        const hg = detectPrevDayHangover(trades);
+        const sr = detectSessionReversal(trades);
+        const wc = detectWeeklyCycle(trades);
+        const maxCdWr = Math.max(100, ...cd.rows.map(r => r.wr || 0));
+        return `
               <div class="card" style="margin-bottom:16px">
                 <div class="sec-h" style="margin-top:0">
                   <h2><i class="fas fa-repeat txt-amber"></i> Quick Same-Side Re-Entry Analyzer <span class="sub">Back-to-back PE → PE / CE → CE within 5 min</span></h2>
@@ -7242,10 +7480,10 @@
                 </div>
               </div>
             `;
-          })()}
+      })()}
 
         `;
-      })()}
+    })()}
 
       <div class="sec-h" style="margin-top:4px"><h2>Top 3 Levers to Hit Your Target</h2></div>
       <div class="lever-grid">${levers.slice(0, 3).map(l => `<div class="lever-card ${l.cls}"><b>${esc(l.title)}</b><p>${esc(l.desc)}</p><div class="lever-gain ${l.cls === 'loss' ? 'txt-loss' : 'txt-win'}">${esc(l.gain)}</div></div>`).join('')}</div>
@@ -7307,9 +7545,9 @@
         <input id="tm_decision" type="hidden" value="${esc(t ? (t.decision || '') : '')}">
         <div class="dec-pills" id="tm_dec_pills">
           ${DECISIONS.map(d => {
-            const bad = d !== 'Planned';
-            return `<button type="button" class="dec-pill ${bad ? 'bad' : ''} ${t && t.decision === d ? 'on' : ''}" onclick="TK.pickDecision('${d}',this)">${d}</button>`;
-          }).join('')}
+      const bad = d !== 'Planned';
+      return `<button type="button" class="dec-pill ${bad ? 'bad' : ''} ${t && t.decision === d ? 'on' : ''}" onclick="TK.pickDecision('${d}',this)">${d}</button>`;
+    }).join('')}
         </div>
       </div>
       <div class="frow">
@@ -7319,9 +7557,9 @@
       <div class="fg"><label><i class="fas fa-shield-halved txt-loss"></i> Rules Broken on This Trade <span class="hint">Auto-updates your daily rule checklist, streak &amp; XP penalty</span></label>
         <div class="rule-break-grid">
           ${state.rules.length ? state.rules.map(r => {
-            const chk = t && Array.isArray(t.rulesBroken) && t.rulesBroken.includes(r.id);
-            return `<label class="rb-opt ${chk ? 'on' : ''}"><input type="checkbox" class="tm_rb" value="${esc(r.id)}" ${chk ? 'checked' : ''} onchange="this.parentNode.classList.toggle('on',this.checked)"><span>${esc(r.title)}</span><small>-${r.penalty} XP</small></label>`;
-          }).join('') : '<span class="txt-dim" style="font-size:.74rem">No rules created yet — add some in Rules &amp; Streaks.</span>'}
+      const chk = t && Array.isArray(t.rulesBroken) && t.rulesBroken.includes(r.id);
+      return `<label class="rb-opt ${chk ? 'on' : ''}"><input type="checkbox" class="tm_rb" value="${esc(r.id)}" ${chk ? 'checked' : ''} onchange="this.parentNode.classList.toggle('on',this.checked)"><span>${esc(r.title)}</span><small>-${r.penalty} XP</small></label>`;
+    }).join('') : '<span class="txt-dim" style="font-size:.74rem">No rules created yet — add some in Rules &amp; Streaks.</span>'}
         </div>
       </div>
       <div class="fg"><label>Post-Trade Lesson / Notes</label><textarea id="tm_notes" placeholder="What happened after entry? What would you do better next time?">${esc(t ? t.notes || '' : '')}</textarea></div>
@@ -7395,7 +7633,7 @@
       data.shotData = shot.dataUrl;
       if (isCloudConfigured() && TK_API.token && navigator.onLine !== false) {
         TK_API.uploadFile({ name: shot.name, mimeType: shot.mimeType, base64: shot.base64, category: 'Screenshots', uploadedAt: data.date })
-          .then(res => { if (res && res.success && res.fileId) { data.shotDriveId = res.fileId; saveState(); toast('Screenshot uploaded to Drive!', 'win'); } }).catch(() => {});
+            .then(res => { if (res && res.success && res.fileId) { data.shotDriveId = res.fileId; saveState(); toast('Screenshot uploaded to Drive!', 'win'); } }).catch(() => {});
       }
     }
     if (editId) state.trades = state.trades.map(x => x.id === editId ? data : x);
@@ -7441,15 +7679,15 @@
     openModal(`<div class="modal-head"><h2><i class="fas fa-clock-rotate-left txt-amber"></i> Pre-Market Game Plan History</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
       <div class="hol-list" style="max-height:58vh">
         ${dates.length ? dates.map(d => {
-          const dp = getDayPlanStatus(d), m = dp ? getPmMeta(dp.dir) : null;
-          return `<div class="hol-row" style="cursor:pointer;align-items:flex-start" onclick="TK.openPreMarketModal('${d}')">
+      const dp = getDayPlanStatus(d), m = dp ? getPmMeta(dp.dir) : null;
+      return `<div class="hol-row" style="cursor:pointer;align-items:flex-start" onclick="TK.openPreMarketModal('${d}')">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b class="tabular">${fmtDate(d)}</b>${m ? `<span class="tag ${m.cls}">${esc(m.short)}</span>` : ''}${dp.against > 0 ? `<span class="tag loss">${dp.against} vs plan</span>` : dp.aligned > 0 ? `<span class="tag win">${dp.aligned}/${dp.total} aligned</span>` : '<span class="tag">No trades</span>'}</div>
               <div class="txt-dim" style="font-size:.73rem;margin-top:3px">${esc(dp.plan.bias || '—')}${dp.plan.levels ? ' · ' + esc(dp.plan.levels) : ''}${dp.plan.focus ? ' · Setup: ' + esc(dp.plan.focus) : ''}</div>
             </div>
             <div style="text-align:right;flex-shrink:0"><b class="tabular ${dp.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${dp.total ? fmtINR(dp.pnl, true) : '—'}</b><div class="txt-dim" style="font-size:.66rem">${dp.total} trade${dp.total === 1 ? '' : 's'}</div></div>
           </div>`;
-        }).join('') : `<div class="empty" style="padding:20px"><i class="fas fa-compass"></i><h3>No saved plans yet</h3><p>Add your first morning plan to track plan-vs-execution discipline.</p></div>`}
+    }).join('') : `<div class="empty" style="padding:20px"><i class="fas fa-compass"></i><h3>No saved plans yet</h3><p>Add your first morning plan to track plan-vs-execution discipline.</p></div>`}
       </div>
       <div class="modal-foot"><button type="button" class="btn" onclick="TK.openPreMarketModal()">+ Add Today’s Plan</button><button type="button" class="btn prim" onclick="TK.closeModal()">Done</button></div>`);
   }
@@ -7495,10 +7733,10 @@
       </div>
       <div class="hol-list">
         ${list.length ? list.map(h => {
-          const dow = new Date(h.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short' });
-          const past = h.date < localDay();
-          return `<div class="hol-row ${past ? 'past' : ''}"><div><b class="tabular">${fmtDate(h.date)}</b> <span class="tag" style="margin-left:4px">${dow}</span><div class="txt-dim" style="font-size:.73rem">${esc(h.name)}</div></div><button type="button" class="icon-btn" style="width:28px;height:28px;font-size:.7rem" title="Remove holiday" onclick="TK.removeHoliday('${h.date}')"><i class="fas fa-trash"></i></button></div>`;
-        }).join('') : `<div class="empty" style="padding:18px"><i class="fas fa-calendar-check"></i><h3>No holidays listed for ${yr}</h3><p>Click <b>Fetch Live from NSE</b> or add dates manually.</p></div>`}
+      const dow = new Date(h.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short' });
+      const past = h.date < localDay();
+      return `<div class="hol-row ${past ? 'past' : ''}"><div><b class="tabular">${fmtDate(h.date)}</b> <span class="tag" style="margin-left:4px">${dow}</span><div class="txt-dim" style="font-size:.73rem">${esc(h.name)}</div></div><button type="button" class="icon-btn" style="width:28px;height:28px;font-size:.7rem" title="Remove holiday" onclick="TK.removeHoliday('${h.date}')"><i class="fas fa-trash"></i></button></div>`;
+    }).join('') : `<div class="empty" style="padding:18px"><i class="fas fa-calendar-check"></i><h3>No holidays listed for ${yr}</h3><p>Click <b>Fetch Live from NSE</b> or add dates manually.</p></div>`}
       </div>
       <div class="modal-foot"><button type="button" class="btn prim" onclick="TK.closeModal()">Done</button></div>`);
   }
@@ -7694,8 +7932,8 @@
     const sa = detectLossSizeAsymmetry(state.trades);
     const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
     const totalUnr = pos.some(p => p.unrealized != null)
-      ? round2(pos.reduce((s, p) => s + (p.unrealized != null ? p.unrealized : 0), 0))
-      : null;
+        ? round2(pos.reduce((s, p) => s + (p.unrealized != null ? p.unrealized : 0), 0))
+        : null;
     const plan = state.prePlans && state.prePlans[today];
     return `<div class="live-pos-card">
       <div class="pm-head">
@@ -7709,13 +7947,13 @@
         <button type="button" class="btn sm" onclick="TK.refreshLiveNow()" ${ui.kotak.syncing ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.kotak.syncing ? 'fa-spin' : ''}"></i> Refresh Live</button>
       </div>
       ${pos.length ? pos.map(p => {
-        const opt = detectOptType(p.symbol, '');
-        const posLot = (p.lotSize && p.lotSize > 0) ? p.lotSize : lot;
-        const lots = round2(p.qty / posLot);
-        const pv = plan ? validateTradeAgainstPlan({ date: today, optType: opt, side: p.side, setup: 'Live' }, plan) : null;
-        const heavy = sa.avgQtyWin > 0 && p.qty >= sa.avgQtyWin * 1.35;
-        const breach = p.unrealized != null && (todayPnl + p.unrealized) <= -maxLoss;
-        return `<div class="lp-row ${breach ? 'bad' : ''}">
+      const opt = detectOptType(p.symbol, '');
+      const posLot = (p.lotSize && p.lotSize > 0) ? p.lotSize : lot;
+      const lots = round2(p.qty / posLot);
+      const pv = plan ? validateTradeAgainstPlan({ date: today, optType: opt, side: p.side, setup: 'Live' }, plan) : null;
+      const heavy = sa.avgQtyWin > 0 && p.qty >= sa.avgQtyWin * 1.35;
+      const breach = p.unrealized != null && (todayPnl + p.unrealized) <= -maxLoss;
+      return `<div class="lp-row ${breach ? 'bad' : ''}">
           <div style="min-width:0;flex:1">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <span class="tag ${p.side === 'SELL' ? 'loss' : 'win'}" style="font-size:.58rem">${p.side === 'SELL' ? 'SHORT' : 'LONG'}</span>
@@ -7731,7 +7969,7 @@
             ${p.unrealized != null ? `<b class="tabular ${p.unrealized >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.02rem">${fmtINR(p.unrealized, true)}</b><div class="txt-dim" style="font-size:.64rem">Unrealized</div>` : `<span class="tag amber">OPEN</span>`}
           </div>
         </div>`;
-      }).join('') : `<div class="txt-dim" style="font-size:.75rem">Flat — no open positions right now in Kotak Neo. Closed trades appear automatically after sync.</div>`}
+    }).join('') : `<div class="txt-dim" style="font-size:.75rem">Flat — no open positions right now in Kotak Neo. Closed trades appear automatically after sync.</div>`}
     </div>`;
   }
 
@@ -7845,8 +8083,8 @@
           clearTimeout(_pushTimer);
           const pushed = await pushToCloud(true);
           ui.kotak.lastMsg = pushed
-            ? `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s) & saved to Google Sheets.`
-            : `Imported ${added} new trade(s) locally (cloud sync pending — will retry automatically).`;
+              ? `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s) & saved to Google Sheets.`
+              : `Imported ${added} new trade(s) locally (cloud sync pending — will retry automatically).`;
           toast(pushed ? `Kotak Neo: synced ${added} trade(s) & backed up!` : `Kotak Neo: ${added} trade(s) saved locally (cloud pending)`, pushed ? 'win' : 'xp');
         } else {
           ui.kotak.lastMsg = `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s).`;
@@ -7880,7 +8118,7 @@
       <div class="fg"><label>Apps Script Web App URL (must end with <code>/exec</code>)</label><input id="sy_url" type="url" value="${esc(url)}" placeholder="https://script.google.com/macros/s/.../exec"></div>
       <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap"><button type="button" class="btn sm" onclick="TK.saveScriptUrl()"><i class="fas fa-link"></i> Save &amp; Test</button>${pingHref ? `<a class="btn sm" href="${esc(pingHref)}" target="_blank" rel="noopener"><i class="fas fa-arrow-up-right-from-square"></i> Open ?action=ping</a>` : ''}${url ? '<button type="button" class="btn sm loss-btn" onclick="TK.disconnectCloud()">Use Local Only</button>' : ''}</div>
       ${isCloudConfigured() ? (connected ? `<div class="card" style="background:var(--t-win);border-color:rgba(var(--win-rgb),.4);padding:13px;margin-bottom:12px"><div style="display:flex;justify-content:space-between;align-items:center"><div><b class="txt-win"><i class="fas fa-circle-check"></i> ${esc(user || 'Trader')}</b><div class="txt-dim" style="font-size:.71rem">Rev #${esc(rev)} · ${driveCnt} Drive file(s) ${pend ? '· Pending sync' : ''}</div></div><button type="button" class="btn sm loss-btn" onclick="TK.cloudLogout()">Sign Out</button></div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn win-btn sm" onclick="TK.pushNow()"><i class="fas fa-cloud-arrow-up"></i> Push Local → Cloud</button><button type="button" class="btn sm" onclick="TK.pullNow()"><i class="fas fa-cloud-arrow-down"></i> Pull Cloud → Local</button></div>`
-      : `<div style="border-top:1px solid var(--line);padding-top:12px"><div class="frow"><div class="fg"><label>Username</label><input id="sy_user" autocomplete="username"></div><div class="fg"><label>Password</label><input id="sy_pw" type="password" autocomplete="current-password"></div></div><button type="button" class="btn prim" style="width:100%" onclick="TK.cloudLogin()"><i class="fas fa-lock-open"></i> Sign In &amp; Sync</button></div>`) : `<div class="ins-item"><span class="ico sm amber"><i class="fas fa-circle-info"></i></span><div><b>Deployment Checklist</b><span>1. Paste <code>app-script.gs</code> into Apps Script → Save.<br>2. Select <b>setupTradeKeep</b> and click <b>Run</b> once to approve permissions.<br>3. <b>Deploy → New deployment → Web App</b> (Execute as: <b>Me</b>, Access: <b>Anyone</b>).<br>4. Paste the <code>.../exec</code> URL above.</span></div></div>`}`);
+        : `<div style="border-top:1px solid var(--line);padding-top:12px"><div class="frow"><div class="fg"><label>Username</label><input id="sy_user" autocomplete="username"></div><div class="fg"><label>Password</label><input id="sy_pw" type="password" autocomplete="current-password"></div></div><button type="button" class="btn prim" style="width:100%" onclick="TK.cloudLogin()"><i class="fas fa-lock-open"></i> Sign In &amp; Sync</button></div>`) : `<div class="ins-item"><span class="ico sm amber"><i class="fas fa-circle-info"></i></span><div><b>Deployment Checklist</b><span>1. Paste <code>app-script.gs</code> into Apps Script → Save.<br>2. Select <b>setupTradeKeep</b> and click <b>Run</b> once to approve permissions.<br>3. <b>Deploy → New deployment → Web App</b> (Execute as: <b>Me</b>, Access: <b>Anyone</b>).<br>4. Paste the <code>.../exec</code> URL above.</span></div></div>`}`);
   }
   function openTargetModal(id) {
     const t = id ? state.targets.find(x => x.id === id) : null, defYear = new Date().getFullYear();
@@ -8102,6 +8340,30 @@
       try { window.scrollTo(0, sy); } catch (e) {}
     },
     fitTvChart: () => { try { if (_tvChartInst) _tvChartInst.timeScale().fitContent(); } catch (e) {} },
+    scrollTvLive: () => {
+      try {
+        if (_tvChartInst && _tvBars.length) {
+          const n = _tvBars.length;
+          _tvChartInst.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 85), to: n + 4 });
+        }
+      } catch (e) {}
+    },
+    zoomTvChart: dir => {
+      try {
+        if (!_tvChartInst) return;
+        const ts = _tvChartInst.timeScale();
+        const r = ts.getVisibleLogicalRange();
+        if (!r) return;
+        const span = Math.max(10, r.to - r.from);
+        const delta = span * 0.25 * (dir > 0 ? -1 : 1);
+        ts.setVisibleLogicalRange({ from: r.from - delta * 0.7, to: r.to + delta * 0.3 });
+      } catch (e) {}
+    },
+    toggleTvMagnet: () => {
+      _tvMagnet = !_tvMagnet;
+      if (ui.market.data) drawFvgCandleCanvas(ui.market.data, true);
+      toast(_tvMagnet ? 'Crosshair Magnet ON (snaps to OHLC)' : 'Crosshair Normal mode', 'xp');
+    },
     toggleTvFull: () => {
       ui.market.tvFull = !ui.market.tvFull;
       renderMarketPulse(document.getElementById('viewRoot'));
@@ -8109,23 +8371,35 @@
     setFvgTf: async tf => {
       ui.market.fvgTf = tf;
       try { localStorage.setItem('tk_fvg_tf', tf); } catch (e) {}
-      if (!isCloudConfigured() || !TK_API.token) { toast('Connect Cloud Sync first (app-script.gs v25).', 'loss'); return; }
+      const u = ui.market.underlying || 'NIFTY';
+      const cKey = `${u}_${tf}`;
+      if (_tvTfCache[cKey] && Array.isArray(_tvTfCache[cKey].recentCandles) && _tvTfCache[cKey].recentCandles.length) {
+        if (!ui.market.data) ui.market.data = loadMpCache(u) || { success: true, underlying: u, date: localDay(), slot: '—', spot: {}, history: [] };
+        ui.market.data.technicals = _tvTfCache[cKey];
+        _tvLastRange = null;
+        renderMarketPulse(document.getElementById('viewRoot'));
+        return;
+      }
+      if (!isCloudConfigured() || !TK_API.token) { toast('Connect Cloud Sync first (app-script.gs v29).', 'loss'); return; }
       ui.market.fvgLoading = true;
       ui.market.fvgErr = '';
       renderMarketPulse(document.getElementById('viewRoot'));
       try {
-        const res = await TK_API.kotakFvgCandles(ui.market.underlying || 'NIFTY', tf);
+        const res = await TK_API.kotakFvgCandles(u, tf);
         if (!res || !res.success || !res.technicals) {
-          const msg = (res && res.error) || `Could not load ${tf} candles (check ?action=ping is version 25).`;
+          const msg = (res && res.error) || `Could not load ${tf} candles (check ?action=ping is version 29).`;
           ui.market.fvgErr = msg;
           toast(msg, 'loss');
           return;
         }
-        if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY') || { success: true, underlying: ui.market.underlying || 'NIFTY', date: localDay(), slot: '—', spot: {}, history: [] };
+        if (!ui.market.data) ui.market.data = loadMpCache(u) || { success: true, underlying: u, date: localDay(), slot: '—', spot: {}, history: [] };
+        _tvTfCache[cKey] = res.technicals;
+        if (u !== (ui.market.underlying || 'NIFTY') || tf !== ui.market.fvgTf) return;
         ui.market.data.technicals = res.technicals;
+        _tvLastRange = null;
         ui.market.fvgErr = '';
-        saveMpCache(ui.market.underlying || 'NIFTY', ui.market.data);
-        toast(`Loaded ${tf} candles & FVGs!`, 'win');
+        saveMpCache(u, ui.market.data);
+        toast(`Loaded ${res.technicals.recentCandles ? res.technicals.recentCandles.length : 0} ${tf} candles!`, 'win');
       } catch (e) { ui.market.fvgErr = e.message || 'Candle fetch error'; toast(ui.market.fvgErr, 'loss'); }
       finally { ui.market.fvgLoading = false; if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); }
     },
