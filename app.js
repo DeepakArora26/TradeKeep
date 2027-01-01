@@ -2623,6 +2623,11 @@
         ui.market.fvgErr = hw || '';
       } else ui.market.fvgErr = '';
       ui.market.data = res;
+      if (res.technicals && res.technicals.interval === '15min') res.technicals15m = res.technicals;
+      else {
+        const prevMp = loadMpCache(res.underlying || ui.market.underlying || 'NIFTY');
+        if (prevMp && prevMp.technicals15m && prevMp.technicals15m.interval === '15min') res.technicals15m = prevMp.technicals15m;
+      }
       saveMpCache(res.underlying || ui.market.underlying || 'NIFTY', res);
       if (Array.isArray(res.history) && res.history.length) {
         if (!state.pcrHistory) state.pcrHistory = {};
@@ -3616,7 +3621,8 @@
       }
     }
     const latestTrap = traps.length ? traps[traps.length - 1] : null;
-    const recentTrapFresh = latestTrap && latestTrap.idx >= candles.length - 5;
+    // Strictly fresh for bot entries: trap must be within the last 2 candles (<=30m on 15m), older traps remain on chart markers only!
+    const recentTrapFresh = latestTrap && latestTrap.idx >= candles.length - 2;
 
     // 3) Order Blocks (last opposite candle before FVG displacement)
     let bullOB = null, bearOB = null;
@@ -3661,17 +3667,17 @@
     let sniperSignal = null;
     if (recentTrapFresh && latestTrap.type === 'BEAR_TRAP') {
       bias = 'CE'; biasCls = 'win'; headline = `BEAR TRAP Reclaim (${latestTrap.levelName}) — Sniper CE Setup!`;
-      sniperSignal = { side: 'CE', why: latestTrap.note };
+      sniperSignal = { side: 'CE', why: latestTrap.note, sigKey: `smc|BEAR_TRAP|${candles[latestTrap.idx].fullTs || latestTrap.ts}|${Math.round(latestTrap.level)}` };
     } else if (recentTrapFresh && latestTrap.type === 'BULL_TRAP') {
       bias = 'PE'; biasCls = 'loss'; headline = `BULL TRAP Reject (${latestTrap.levelName}) — Sniper PE Setup!`;
-      sniperSignal = { side: 'PE', why: latestTrap.note };
+      sniperSignal = { side: 'PE', why: latestTrap.note, sigKey: `smc|BULL_TRAP|${candles[latestTrap.idx].fullTs || latestTrap.ts}|${Math.round(latestTrap.level)}` };
     } else if (fvgs.activeHit) {
       if (fvgs.activeHit.type === 'BULL' && structure !== 'BEARISH_BOS') {
         bias = 'CE'; biasCls = 'win'; headline = 'Price Retesting Bullish FVG — Sniper CE Pullback!';
-        sniperSignal = { side: 'CE', why: fvgs.activeHit.note };
+        sniperSignal = { side: 'CE', why: fvgs.activeHit.note, sigKey: `smc|FVG_BULL|${lastC.fullTs || lastC.ts}|${Math.round((nearBullFvg && nearBullFvg.low) || spot)}` };
       } else if (fvgs.activeHit.type === 'BEAR' && structure !== 'BULLISH_BOS') {
         bias = 'PE'; biasCls = 'loss'; headline = 'Price Retesting Bearish FVG — Sniper PE Rejection!';
-        sniperSignal = { side: 'PE', why: fvgs.activeHit.note };
+        sniperSignal = { side: 'PE', why: fvgs.activeHit.note, sigKey: `smc|FVG_BEAR|${lastC.fullTs || lastC.ts}|${Math.round((nearBearFvg && nearBearFvg.high) || spot)}` };
       }
     } else if (structure === 'BULLISH_BOS') {
       bias = 'CE'; biasCls = 'win'; headline = 'Bullish BOS — Wait for Pullback to Bull FVG / OB for CE';
@@ -3992,10 +3998,13 @@
       }
     }
 
-    // 2) Live quote fallback: if no candle wick yet, detect sharp bounce off today's extreme (within 35 pts of Day H/L)
+    // 2) Live quote fallback: if no fresh candle sweep, detect sharp bounce off today's extreme (within 35 pts of Day H/L)
     const distHigh = dayH ? round2(dayH - curLtp) : null;
     const distLow = dayL ? round2(curLtp - dayL) : null;
-    let active = sweeps.length ? sweeps[sweeps.length - 1] : null;
+    const lastSweep = sweeps.length ? sweeps[sweeps.length - 1] : null;
+    // STRICT freshness for bot entries: candle sweep MUST be in the last 2 bars (<=30m on 15m), never 3.5h old!
+    const freshCandleSweep = (lastSweep && candles.length >= 4 && lastSweep.idx >= candles.length - 2) ? lastSweep : null;
+    let active = freshCandleSweep;
     if (!active && dayH > dayL && (dayH - dayL) >= 40) {
       if (distLow != null && distLow >= 12 && distLow <= 32 && pdl && dayL <= pdl - 2 && curLtp > pdl) {
         active = {
@@ -4016,11 +4025,17 @@
       }
     }
 
+    const sigKey = active
+      ? (active.idx >= 0
+          ? `hl|${active.type}|${(candles[active.idx] && candles[active.idx].fullTs) || active.ts}|${Math.round(active.sweptLvl)}`
+          : `hl|LIVE_${active.type}|${mp.date || ''}|${Math.round(active.extreme)}`)
+      : '';
     return {
       dayH, dayL, distHigh, distLow, pdh, pdl, curLtp,
       sweeps: sweeps.slice(-4),
+      lastSweep,
       active,
-      signal: active ? { side: active.side, why: active.note } : null
+      signal: active ? { side: active.side, why: active.note, sigKey } : null
     };
   }
 
@@ -5252,19 +5267,19 @@
     renderRail();
     renderPaperDesk(document.getElementById('viewRoot'));
   }
-  /* ===================== 5-BOT NIFTY OPTION-BUYING PAPER ARENA (₹50K EACH) ===================== */
+  /* ===================== 7-BOT NIFTY OPTION-BUYING PAPER ARENA (₹50K EACH) ===================== */
   const BOT_DEFS = [
     { id: 'pcr_trend', name: 'PCR + OI Trend', ico: 'fa-wave-square', col: 'amber', slPct: 0.22, tgtPct: 0.40, strikeMode: 'ATM', rule: 'PCR ≥ 1.15 + Net OI↑ + ΔPCR↑ (CE) or PCR ≤ 0.85 + OI↓ (PE)' },
     { id: 'hw_flip', name: 'Heavyweight Flip', ico: 'fa-right-left', col: 'sky', slPct: 0.20, tgtPct: 0.35, strikeMode: 'ATM', rule: 'Top 10 Bear→Bull flip (+4p swing) for CE, or Bull→Bear (-4p) for PE' },
     { id: 'vol_mom', name: 'Volume Momentum', ico: 'fa-chart-column', col: 'emerald', slPct: 0.25, tgtPct: 0.45, strikeMode: 'ATM', rule: '50-stock BUY_SIGNAL (≥58% buy turnover) for CE, SELL_SIGNAL for PE' },
     { id: 'trap_fade', name: 'Trap Reversal Fade', ico: 'fa-bolt', col: 'pink', slPct: 0.20, tgtPct: 0.50, strikeMode: 'ATM', rule: 'Buys PE on Distribution Trap / CE on Dip Absorption' },
     { id: 'consensus', name: 'Analyst Sniper', ico: 'fa-crosshairs', col: 'accent', slPct: 0.25, tgtPct: 0.60, strikeMode: 'ITM1', rule: 'High-conviction only: Analyst Ticket Conf ≥ 60 & range < 85% spent' },
-    { id: 'smc_sniper', name: 'SMC Trap+FVG Sniper', ico: 'fa-bolt-lightning', col: 'win', slPct: 0.20, tgtPct: 0.65, strikeMode: 'ITM1', rule: '15m Bull/Bear Trap sweep + FVG retest + BOS confirmation (high R:R)' },
-    { id: 'hl_sweep', name: 'Day H/L Sweep Rev', ico: 'fa-arrows-up-down', col: 'pink', slPct: 0.18, tgtPct: 0.55, strikeMode: 'ITM1', rule: 'Grabs Day High/PDH → PE reversal, or Day Low/PDL → CE reversal (3:1 R:R)' }
+    { id: 'smc_sniper', name: 'SMC Trap+FVG Sniper', ico: 'fa-bolt-lightning', col: 'win', slPct: 0.20, tgtPct: 0.65, strikeMode: 'ITM1', rule: 'Strict 15m: fresh Bull/Bear Trap (≤2 bars) OR FVG retest (BOS-filtered)' },
+    { id: 'hl_sweep', name: 'Day H/L Sweep Rev', ico: 'fa-arrows-up-down', col: 'pink', slPct: 0.18, tgtPct: 0.55, strikeMode: 'ITM1', rule: 'Strict 15m: fresh Day H/PDH sweep → PE or Day L/PDL sweep → CE (≤2 bars)' }
   ];
   function ensureBotsState() {
     if (!state.bots || typeof state.bots !== 'object') {
-      state.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true, hl_sweep: true }, open: {}, closed: [] };
+      state.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true, hl_sweep: true }, open: {}, closed: [], lastSigKey: {} };
     }
     state.bots.capital = Number(state.bots.capital) > 0 ? Number(state.bots.capital) : 50000;
     state.bots.enabled = state.bots.enabled || {};
@@ -5272,7 +5287,18 @@
     if (state.bots.enabled.hl_sweep == null) state.bots.enabled.hl_sweep = true;
     state.bots.open = state.bots.open || {};
     state.bots.closed = Array.isArray(state.bots.closed) ? state.bots.closed : [];
+    state.bots.lastSigKey = state.bots.lastSigKey && typeof state.bots.lastSigKey === 'object' ? state.bots.lastSigKey : {};
     return state.bots;
+  }
+  function getStrict15mMp(mp) {
+    if (!mp) return null;
+    if (mp.technicals15m && mp.technicals15m.interval === '15min' && Array.isArray(mp.technicals15m.recentCandles) && mp.technicals15m.recentCandles.length) {
+      return Object.assign({}, mp, { technicals: mp.technicals15m });
+    }
+    if (mp.technicals && mp.technicals.interval === '15min' && Array.isArray(mp.technicals.recentCandles) && mp.technicals.recentCandles.length) {
+      return mp;
+    }
+    return null;
   }
   function pickBotStrike(oc, side, mode) {
     if (!oc || !Array.isArray(oc.chain) || !oc.chain.length) return null;
@@ -5287,46 +5313,53 @@
   }
   function evalBotSignal(botId, mp, hist, mv, hwFlips, ticket) {
     const oc = mp && mp.optionChain;
-    if (!oc) return null;
     const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
-    const d15 = prev ? round2(oc.pcrOi - prev.pcrOi) : 0;
-    const spot = mp.spot || {};
+    const curHist = hist && hist.length ? hist[hist.length - 1] : null;
+    const d15 = (oc && prev) ? round2(oc.pcrOi - prev.pcrOi) : 0;
+    const spot = (mp && mp.spot) || {};
     const dSpot15 = (prev && prev.spot) ? round2((spot.ltp || 0) - prev.spot) : 0;
     const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+    const dayKey = (mp && mp.date) || localDay();
+    const slotKey = (mp && mp.slot) || (curHist && curHist.slot) || '';
 
     if (botId === 'pcr_trend') {
+      if (!oc) return null;
       if (oc.pcrOi >= 1.15 && (oc.netOiDiff || 0) > 100000 && d15 >= 0.02 && !(dSpot15 > 15 && d15 < -0.04)) {
-        return { side: 'CE', why: `PCR ${oc.pcrOi.toFixed(2)} (Δ+${d15.toFixed(2)}), OI ${fmtOI(oc.netOiDiff)}` };
+        return { side: 'CE', why: `PCR ${oc.pcrOi.toFixed(2)} (Δ+${d15.toFixed(2)}), OI ${fmtOI(oc.netOiDiff)}`, sigKey: `pcr|${dayKey}|${slotKey}|CE` };
       }
       if (oc.pcrOi <= 0.85 && (oc.netOiDiff || 0) < -100000 && d15 <= -0.02 && !(dSpot15 < -15 && d15 > 0.04)) {
-        return { side: 'PE', why: `PCR ${oc.pcrOi.toFixed(2)} (Δ${d15.toFixed(2)}), OI ${fmtOI(oc.netOiDiff)}` };
+        return { side: 'PE', why: `PCR ${oc.pcrOi.toFixed(2)} (Δ${d15.toFixed(2)}), OI ${fmtOI(oc.netOiDiff)}`, sigKey: `pcr|${dayKey}|${slotKey}|PE` };
       }
     } else if (botId === 'hw_flip') {
       if (hwFlips && hwFlips.hasBaseline) {
-        if (hwFlips.bullFlips >= 1 && hwFlips.swingPts >= 4) return { side: 'CE', why: `${hwFlips.bullFlips} Bear→Bull flip (+${hwFlips.swingPts.toFixed(1)}p)` };
-        if (hwFlips.bearFlips >= 1 && hwFlips.swingPts <= -4) return { side: 'PE', why: `${hwFlips.bearFlips} Bull→Bear flip (${hwFlips.swingPts.toFixed(1)}p)` };
+        if (hwFlips.bullFlips >= 1 && hwFlips.swingPts >= 4) return { side: 'CE', why: `${hwFlips.bullFlips} Bear→Bull flip (+${hwFlips.swingPts.toFixed(1)}p)`, sigKey: `hw|${dayKey}|${slotKey}|CE|${hwFlips.bullFlips}` };
+        if (hwFlips.bearFlips >= 1 && hwFlips.swingPts <= -4) return { side: 'PE', why: `${hwFlips.bearFlips} Bull→Bear flip (${hwFlips.swingPts.toFixed(1)}p)`, sigKey: `hw|${dayKey}|${slotKey}|PE|${hwFlips.bearFlips}` };
       }
     } else if (botId === 'vol_mom') {
       if (vf) {
-        if (vf.signal === 'BUY_SIGNAL') return { side: 'CE', why: `Buy Vol ${vf.buyPressurePct}% (₹${vf.buyTurnoverCr.toFixed(0)}Cr)` };
-        if (vf.signal === 'SELL_SIGNAL') return { side: 'PE', why: `Sell Vol ${vf.sellPressurePct}% (₹${vf.sellTurnoverCr.toFixed(0)}Cr)` };
+        if (vf.signal === 'BUY_SIGNAL') return { side: 'CE', why: `Buy Vol ${vf.buyPressurePct}% (₹${(vf.buyTurnoverCr || 0).toFixed(0)}Cr)`, sigKey: `vol|${dayKey}|${slotKey}|CE` };
+        if (vf.signal === 'SELL_SIGNAL') return { side: 'PE', why: `Sell Vol ${vf.sellPressurePct}% (₹${(vf.sellTurnoverCr || 0).toFixed(0)}Cr)`, sigKey: `vol|${dayKey}|${slotKey}|PE` };
       }
     } else if (botId === 'trap_fade') {
-      if ((dSpot15 > 15 && d15 < -0.04) || (vf && vf.signal === 'DISTRIBUTION')) {
-        return { side: 'PE', why: 'Bearish Trap / Distribution detected' };
+      if ((oc && dSpot15 > 15 && d15 < -0.04) || (vf && vf.signal === 'DISTRIBUTION')) {
+        return { side: 'PE', why: 'Bearish Trap / Distribution detected', sigKey: `tfade|${dayKey}|${slotKey}|PE|${vf && vf.signal === 'DISTRIBUTION' ? 'DIST' : 'PCR'}` };
       }
-      if ((dSpot15 < -15 && d15 > 0.04) || (vf && vf.signal === 'ABSORPTION')) {
-        return { side: 'CE', why: 'Dip Absorption / Put Bounce detected' };
+      if ((oc && dSpot15 < -15 && d15 > 0.04) || (vf && vf.signal === 'ABSORPTION')) {
+        return { side: 'CE', why: 'Dip Absorption / Put Bounce detected', sigKey: `tfade|${dayKey}|${slotKey}|CE|${vf && vf.signal === 'ABSORPTION' ? 'ABS' : 'PCR'}` };
       }
     } else if (botId === 'consensus') {
       if (ticket && (ticket.action === 'CE' || ticket.action === 'PE') && ticket.conf >= 60 && (ticket.rangeUsed || 0) < 85) {
-        return { side: ticket.action, why: `${ticket.setup} (Conf ${ticket.conf}/100)` };
+        return { side: ticket.action, why: `${ticket.setup} (Conf ${ticket.conf}/100)`, sigKey: `cons|${dayKey}|${slotKey}|${ticket.action}` };
       }
     } else if (botId === 'smc_sniper') {
-      const smc = analyzeSmc15m(mp);
+      const mp15 = getStrict15mMp(mp);
+      if (!mp15) return null;
+      const smc = analyzeSmc15m(mp15);
       if (smc && smc.sniperSignal) return smc.sniperSignal;
     } else if (botId === 'hl_sweep') {
-      const hl = analyzeDayHLSweep(mp);
+      const mp15 = getStrict15mMp(mp);
+      if (!mp15) return null;
+      const hl = analyzeDayHLSweep(mp15);
       if (hl && hl.signal) return hl.signal;
     }
     return null;
@@ -5413,13 +5446,26 @@
       if (todayCnt >= 3) { reasons[def.id] = 'Max 3 trades/day reached'; return; }
       const sig = evalBotSignal(def.id, mp, hist, mv, hwFlips, ticket);
       if (!sig) {
+        const mp15 = getStrict15mMp(mp);
+        const curTf = (mp.technicals && mp.technicals.interval) || 'none';
         if (def.id === 'pcr_trend') reasons[def.id] = `No trigger — PCR ${oc.pcrOi.toFixed(2)} (need ≥1.15/≤0.85), OI ${fmtOI(oc.netOiDiff)}, ΔPCR ${d15Now >= 0 ? '+' : ''}${d15Now.toFixed(2)}`;
         else if (def.id === 'hw_flip') reasons[def.id] = !hwFlips ? 'No Index Movers data cached' : !hwFlips.hasBaseline ? 'Need 2+ Movers snapshots for flip baseline' : `No flip — ${hwFlips.bullFlips}↑/${hwFlips.bearFlips}↓, Δ${hwFlips.swingPts.toFixed(1)}p`;
         else if (def.id === 'vol_mom') reasons[def.id] = !vfNow ? 'No Volume Flow data (fetch Index Movers)' : `Volume ${vfNow.signal} (${vfNow.buyPressurePct}% buy, need ≥58% directional)`;
         else if (def.id === 'trap_fade') reasons[def.id] = 'No Bearish Trap / Distribution / Absorption right now';
         else if (def.id === 'consensus') reasons[def.id] = !ticket ? 'No Analyst Ticket data' : `Ticket ${ticket.action} (Conf ${ticket.conf}/100, need ≥60 & range <85%)`;
-        else if (def.id === 'smc_sniper') { const _s = analyzeSmc15m(mp); reasons[def.id] = !_s ? 'Need 5+ candles (deploy app-script.gs v25)' : `No active trap/FVG retest (${_s.structure})`; }
-        else if (def.id === 'hl_sweep') { const _h = analyzeDayHLSweep(mp); reasons[def.id] = !_h ? 'No live Spot/candle data' : `No 1-bar/2-bar H/L sweep in last 14 bars (DH ${Math.round(_h.dayH || 0)}, ${_h.distHigh != null ? Math.round(_h.distHigh) + 'p away' : '—'} · DL ${Math.round(_h.dayL || 0)}, ${_h.distLow != null ? Math.round(_h.distLow) + 'p away' : '—'} · PDH ${_h.pdh ? Math.round(_h.pdh) : '—'})`; }
+        else if (def.id === 'smc_sniper') {
+          if (!mp15) { reasons[def.id] = `Waiting for 15m candles (chart is on ${curTf} — click 15m or Fetch Live Pulse)`; return; }
+          const _s = analyzeSmc15m(mp15);
+          reasons[def.id] = !_s ? 'Need 5+ 15m candles' : `No fresh trap (≤2 bars) or FVG retest (${_s.structure})`;
+        } else if (def.id === 'hl_sweep') {
+          if (!mp15) { reasons[def.id] = `Waiting for 15m candles (chart is on ${curTf} — click 15m or Fetch Live Pulse)`; return; }
+          const _h = analyzeDayHLSweep(mp15);
+          reasons[def.id] = !_h ? 'No live Spot/15m candle data' : `No fresh H/L sweep in last 2 bars (≤30m) (DH ${Math.round(_h.dayH || 0)}, ${_h.distHigh != null ? Math.round(_h.distHigh) + 'p away' : '—'} · DL ${Math.round(_h.dayL || 0)}, ${_h.distLow != null ? Math.round(_h.distLow) + 'p away' : '—'})`;
+        }
+        return;
+      }
+      if (sig.sigKey && bots.lastSigKey[def.id] === sig.sigKey) {
+        reasons[def.id] = `Already traded this exact signal — waiting for a fresh setup (${sig.why})`;
         return;
       }
       const pick = pickBotStrike(oc, sig.side, def.strikeMode);
@@ -5430,6 +5476,7 @@
       const realized = bots.closed.filter(t => t.botId === def.id).reduce((s, t) => s + t.pnl, 0);
       const cash = bots.capital + realized;
       if (fillEntry * qty > cash) { reasons[def.id] = `Need ₹${Math.round(fillEntry * qty)} > cash ₹${Math.round(cash)}`; return; }
+      if (sig.sigKey) bots.lastSigKey[def.id] = sig.sigKey;
       bots.open[def.id] = {
         botId: def.id, botName: def.name,
         date: today,
@@ -5441,7 +5488,7 @@
         sl: round2(fillEntry * (1 - def.slPct)),
         target: round2(fillEntry * (1 + def.tgtPct)),
         entryCharges: estimateFnOCharges('BUY', qty, fillEntry),
-        why: sig.why
+        why: sig.why, sigKey: sig.sigKey || ''
       };
       reasons[def.id] = `ENTERED ${sig.side} ${pick.strike} @ ₹${fillEntry} (SL ₹${bots.open[def.id].sl} · Tgt ₹${bots.open[def.id].target} · ${sig.why})`;
       entered++;
@@ -5606,8 +5653,10 @@
     const date = chosen.date;
     const hist = chosen.hist || [];
     const mp = loadMpCache('NIFTY');
-    const allCandles = (mp && mp.technicals && Array.isArray(mp.technicals.recentCandles)) ? mp.technicals.recentCandles : [];
-    const candleDates = allCandles.length >= 5 ? assignReplayCandleDates(allCandles, mp.date || localDay()) : [];
+    // Strictly use 15m candles for SMC/H&L bots inside Replay (never chart's 5m/30m/1D!)
+    const mp15 = getStrict15mMp(mp);
+    const allCandles = mp15 && mp15.technicals && Array.isArray(mp15.technicals.recentCandles) ? mp15.technicals.recentCandles : [];
+    const candleDates = allCandles.length >= 5 ? assignReplayCandleDates(allCandles, mp15.date || localDay()) : [];
     const dayCandleIdxs = [];
     for (let k = 0; k < allCandles.length; k++) {
       if (candleDates[k] === date) dayCandleIdxs.push(k);
@@ -5666,14 +5715,14 @@
       });
     }
 
-    // Prior-day levels (without future lookahead) for candle replay
-    const pdhRef = (mp && mp.technicals && mp.technicals.pdh) ? Number(mp.technicals.pdh) : null;
-    const pdlRef = (mp && mp.technicals && mp.technicals.pdl) ? Number(mp.technicals.pdl) : null;
-    const pdcRef = (mp && mp.technicals && mp.technicals.pdc) ? Number(mp.technicals.pdc) : null;
+    // Prior-day levels (without future lookahead) for 15m candle replay
+    const pdhRef = (mp15 && mp15.technicals && mp15.technicals.pdh) ? Number(mp15.technicals.pdh) : null;
+    const pdlRef = (mp15 && mp15.technicals && mp15.technicals.pdl) ? Number(mp15.technicals.pdl) : null;
+    const pdcRef = (mp15 && mp15.technicals && mp15.technicals.pdc) ? Number(mp15.technicals.pdc) : null;
 
     const botState = {};
     BOT_DEFS.forEach(d => {
-      botState[d.id] = { def: d, open: null, closed: [], equityCurve: [cap], equity: cap, fees: 0, peak: cap, maxDD: 0 };
+      botState[d.id] = { def: d, open: null, closed: [], equityCurve: [cap], equity: cap, fees: 0, peak: cap, maxDD: 0, lastSigKey: '' };
     });
 
     const labels = timeline.map(b => b.slot);
@@ -5685,59 +5734,69 @@
       const spot = bar.spot;
       if (!spot) continue;
       const cur = bar.pcrCur;
-      const prev = bar.pcrPrev;
       if (cur) pcrChecked++;
-      const d15 = (cur && prev) ? round2((cur.pcrOi || 0) - (prev.pcrOi || 0)) : 0;
-      const dSpot = prev && prev.spot ? round2(spot - prev.spot) : (prevBar && prevBar.spot ? round2(spot - prevBar.spot) : 0);
       const strad = (cur && Number(cur.atmStraddle) > 0) ? Number(cur.atmStraddle) : ((mp && mp.optionChain && Number(mp.optionChain.atmStraddle) > 0) ? Number(mp.optionChain.atmStraddle) : 180);
       const atmStep = 50;
       const atmStrike = Math.round(spot / atmStep) * atmStep;
       const trPt = findNearest(mvTrend, bar.slot, 't');
-      const buyPct = trPt ? Number(trPt.buyPct || 50) : null;
       const hwPt = findNearest(hwHist, bar.slot, 't');
       const hwPrev = prevBar ? findNearest(hwHist, prevBar.slot, 't') : null;
       const isLast = (i === timeline.length - 1);
 
-      // Compute progressive candle-based signals ONCE per bar (no lookahead!)
-      let smcSig = null, hlSig = null;
-      if (bar.isCandle && bar.candleIdx >= 4) {
-        const slice = allCandles.slice(0, bar.candleIdx + 1);
-        const sliceMp = {
-          date,
-          spot: { ltp: spot, high: bar.dayH, low: bar.dayL },
-          technicals: {
-            recentCandles: slice,
-            pdh: pdhRef, pdl: pdlRef, pdc: pdcRef,
-            fvgs: detectReplayFvgs(slice, spot)
-          }
-        };
-        const smcRes = analyzeSmc15m(sliceMp);
-        if (smcRes && smcRes.sniperSignal) { smcSig = smcRes.sniperSignal; smcHits++; }
-        const hlRes = analyzeDayHLSweep(sliceMp);
-        if (hlRes && hlRes.signal) { hlSig = hlRes.signal; hlHits++; }
+      // Build honest point-in-time inputs matching LIVE evalBotSignal() verbatim — NO fake proxy rules!
+      const sliceHist = hist.filter(h => h.slot <= bar.slot);
+      const slice = (bar.isCandle && bar.candleIdx >= 4) ? allCandles.slice(Math.max(0, bar.candleIdx - 59), bar.candleIdx + 1) : null;
+      const sliceOc = cur ? {
+        pcrOi: Number(cur.pcrOi || 0),
+        netOiDiff: Number(cur.netOiDiff || 0),
+        atmStraddle: strad,
+        atmStrike,
+        strikeStep: atmStep
+      } : null;
+      const sliceMp = {
+        underlying: 'NIFTY',
+        date,
+        slot: bar.slot,
+        spot: { ltp: spot, high: bar.dayH || spot, low: bar.dayL || spot },
+        optionChain: sliceOc,
+        technicals: slice ? {
+          interval: '15min',
+          recentCandles: slice,
+          pdh: pdhRef, pdl: pdlRef, pdc: pdcRef,
+          fvgs: detectReplayFvgs(slice, spot)
+        } : null,
+        technicals15m: slice ? {
+          interval: '15min',
+          recentCandles: slice,
+          pdh: pdhRef, pdl: pdlRef, pdc: pdcRef,
+          fvgs: detectReplayFvgs(slice, spot)
+        } : null
+      };
+
+      // Build Volume Flow ONLY when a real saved Movers trend snapshot exists for this bar
+      let sliceMv = null;
+      if (trPt && trPt.buyPct != null) {
+        const bp = Number(trPt.buyPct);
+        const sigName = trPt.signal || (bp >= 58 ? 'BUY_SIGNAL' : bp <= 42 ? 'SELL_SIGNAL' : 'NEUTRAL');
+        sliceMv = { volumeFlow: { available: true, buyPressurePct: bp, sellPressurePct: round2(100 - bp), buyTurnoverCr: Number(trPt.buyCr || 0), sellTurnoverCr: Number(trPt.sellCr || 0), signal: sigName } };
       }
 
-      // Compute pseudo heavyweight flip delta for this bar if snapshots exist
-      let hwBullFlip = 0, hwBearFlip = 0, hwSwing = 0;
+      // Build Heavyweight Flip delta ONLY when 2 real saved HW snapshots exist
+      let sliceHwFlips = null;
       if (hwPt && hwPrev && hwPt.map && hwPrev.map) {
+        let bullFlips = 0, bearFlips = 0, swingPts = 0;
         Object.keys(hwPt.map).forEach(sym => {
           const c = hwPt.map[sym], p = hwPrev.map[sym];
           if (!c || !p) return;
-          hwSwing += (c.pts - p.pts);
-          if (p.p < -0.05 && c.p > 0.05) hwBullFlip++;
-          else if (p.p > 0.05 && c.p < -0.05) hwBearFlip++;
+          swingPts += (c.pts - p.pts);
+          if (p.p < -0.05 && c.p > 0.05) bullFlips++;
+          else if (p.p > 0.05 && c.p < -0.05) bearFlips++;
         });
+        sliceHwFlips = { hasBaseline: true, bullFlips, bearFlips, swingPts: round2(swingPts) };
       }
 
-      // Build consensus score for Analyst Sniper
-      let cBull = 0, cBear = 0;
-      if (cur) {
-        if (cur.pcrOi >= 1.15) cBull++; else if (cur.pcrOi <= 0.85) cBear++;
-        if (d15 >= 0.04) cBull++; else if (d15 <= -0.04) cBear++;
-        if ((cur.netOiDiff || 0) > 100000) cBull++; else if ((cur.netOiDiff || 0) < -100000) cBear++;
-      }
-      if (dSpot > 10) cBull++; else if (dSpot < -10) cBear++;
-      if (buyPct != null) { if (buyPct >= 58) cBull++; else if (buyPct <= 42) cBear++; }
+      // Build Analyst Ticket using the EXACT live function when PCR/Option Chain exists
+      const sliceTicket = (sliceOc && sliceHist.length) ? buildAnalystCallTicket(sliceMp, sliceHist) : null;
 
       BOT_DEFS.forEach(def => {
         const bs = botState[def.id];
@@ -5776,40 +5835,20 @@
           }
         }
 
-        // 2) Check new entry (max 3 trades/day, skip final bar so every entry has an exit bar)
+        // 2) Check new entry using the EXACT live evalBotSignal() + repeat-signal sigKey guard!
         const allowEntryBar = !isLast && bar.slot < '15:15' && bs.closed.length < 3 && (bar.isCandle || i > 0);
         if (!bs.open && allowEntryBar) {
-          let sig = null;
-          if (def.id === 'pcr_trend' && cur) {
-            if (cur.pcrOi >= 1.15 && (cur.netOiDiff || 0) > 100000 && d15 >= 0.02 && !(dSpot > 15 && d15 < -0.04)) sig = { side: 'CE', why: `PCR ${cur.pcrOi.toFixed(2)} Δ+${d15.toFixed(2)}` };
-            else if (cur.pcrOi <= 0.85 && (cur.netOiDiff || 0) < -100000 && d15 <= -0.02 && !(dSpot < -15 && d15 > 0.04)) sig = { side: 'PE', why: `PCR ${cur.pcrOi.toFixed(2)} Δ${d15.toFixed(2)}` };
-          } else if (def.id === 'hw_flip') {
-            if (hwBullFlip >= 1 && hwSwing >= 4) sig = { side: 'CE', why: `${hwBullFlip} Bear→Bull flip` };
-            else if (hwBearFlip >= 1 && hwSwing <= -4) sig = { side: 'PE', why: `${hwBearFlip} Bull→Bear flip` };
-            else if (!hwPt && cur && dSpot >= 22 && d15 >= 0.03) sig = { side: 'CE', why: 'Spot impulse proxy (no HW snap)' };
-            else if (!hwPt && cur && dSpot <= -22 && d15 <= -0.03) sig = { side: 'PE', why: 'Spot impulse proxy (no HW snap)' };
-          } else if (def.id === 'vol_mom') {
-            const vp = cur ? Number(cur.atmPcrVol || cur.pcrVol || 1) : null;
-            if ((buyPct != null && buyPct >= 58) || (buyPct == null && vp != null && vp >= 1.25 && dSpot > 0)) sig = { side: 'CE', why: buyPct != null ? `Buy Vol ${buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
-            else if ((buyPct != null && buyPct <= 42) || (buyPct == null && vp != null && vp <= 0.80 && dSpot < 0)) sig = { side: 'PE', why: buyPct != null ? `Sell Vol ${100 - buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
-          } else if (def.id === 'trap_fade' && cur) {
-            if (dSpot > 15 && d15 < -0.04) sig = { side: 'PE', why: 'Bearish PCR trap' };
-            else if (dSpot < -15 && d15 > 0.04) sig = { side: 'CE', why: 'Support PCR bounce' };
-          } else if (def.id === 'consensus' && cur) {
-            if (cBull - cBear >= 3) sig = { side: 'CE', why: `Consensus ${cBull}:${cBear}` };
-            else if (cBear - cBull >= 3) sig = { side: 'PE', why: `Consensus ${cBear}:${cBull}` };
-          } else if (def.id === 'smc_sniper' && smcSig) {
-            sig = smcSig;
-          } else if (def.id === 'hl_sweep' && hlSig) {
-            sig = hlSig;
-          }
+          const sig = evalBotSignal(def.id, sliceMp, sliceHist, sliceMv, sliceHwFlips, sliceTicket);
+          if (sig && def.id === 'smc_sniper') smcHits++;
+          if (sig && def.id === 'hl_sweep') hlHits++;
 
-          if (sig) {
+          if (sig && !(sig.sigKey && bs.lastSigKey === sig.sigKey)) {
             const strike = def.strikeMode === 'ITM1' ? (sig.side === 'CE' ? atmStrike - atmStep : atmStrike + atmStep) : atmStrike;
             const entryRaw = Math.max(15, round2((strad / 2) + (def.strikeMode === 'ITM1' ? 28 : 0)));
             const slip = Math.max(0.25, round2(entryRaw * 0.005));
             const fillEntry = round2(entryRaw + slip);
             if (fillEntry * lotSz <= bs.equity) {
+              if (sig.sigKey) bs.lastSigKey = sig.sigKey;
               bs.open = {
                 time: bar.slot, entryIdx: i, entrySpot: spot,
                 strike, side: sig.side, symbol: `NIFTY ${strike} ${sig.side}`,
@@ -5950,7 +5989,7 @@
       bsMap[def.id] = {
         def, slPct: p.sl, tgtPct: p.tgt,
         equity: cap, peak: cap, maxDD: 0, fees: 0,
-        open: null, closed: [], dayPnl: {},
+        open: null, closed: [], dayPnl: {}, lastSigKey: '',
         expNet: 0, expTrades: 0, nonExpNet: 0, nonExpTrades: 0
       };
     });
@@ -6047,12 +6086,13 @@
 
           if (!bs.open && !isLastBar && cur.hm >= '09:20' && cur.hm < '15:00' && bs.dayTrades < 3) {
             const sig = def.id === 'smc_sniper' ? smcSig : hlSig;
-            if (sig) {
+            if (sig && !(sig.sigKey && bs.lastSigKey === sig.sigKey)) {
               const strike = def.strikeMode === 'ITM1' ? (sig.side === 'CE' ? atmStrike - atmStep : atmStrike + atmStep) : atmStrike;
               const entryRaw = Math.max(18, round2((stradBase / 2) + (def.strikeMode === 'ITM1' ? 28 : 0)));
               const slip = Math.max(0.25, round2(entryRaw * slipPct));
               const fillEntry = round2(entryRaw + slip);
               if (fillEntry * lotSz <= bs.equity) {
+                if (sig.sigKey) bs.lastSigKey = sig.sigKey;
                 bs.dayTrades++;
                 bs.open = {
                   time: cur.hm, entryBi: bi, entrySpot: spot,
@@ -6296,7 +6336,7 @@
               <td><span class="tag ${String(t.reason).indexOf('Target') >= 0 ? 'win' : String(t.reason).indexOf('SL') >= 0 ? 'loss' : ''}" style="font-size:.55rem">${esc(t.reason)}</span></td>
             </tr>`).join('')}</tbody>
           </table></div>` : `<div class="txt-dim" style="font-size:.76rem">No trades triggered across ${bt.tradingDays} days with current settings.</div>`}
-        ` : `<div class="empty" style="padding:18px"><p>Click <b>Run Backtest</b> to fetch real multi-day NIFTY candles from Kotak Neo (requires <code>app-script.gs</code> <b>v28</b>) and evaluate <b>SMC Trap+FVG Sniper</b> &amp; <b>Day H/L Sweep Rev</b> across 30–180 days! Change SL/Target or Slippage anytime for an <b>instant zero-API re-test</b>.</p></div>`}
+        ` : `<div class="empty" style="padding:18px"><p>Click <b>Run Backtest</b> to fetch real multi-day NIFTY candles from Kotak Neo (requires <code>app-script.gs</code> <b>v29</b>) and evaluate <b>SMC Trap+FVG Sniper</b> &amp; <b>Day H/L Sweep Rev</b> across 30–180 days! Change SL/Target or Slippage anytime for an <b>instant zero-API re-test</b>.</p></div>`}
       </div>
 
       ${(function () {
@@ -8375,7 +8415,10 @@
       const cKey = `${u}_${tf}`;
       if (_tvTfCache[cKey] && Array.isArray(_tvTfCache[cKey].recentCandles) && _tvTfCache[cKey].recentCandles.length) {
         if (!ui.market.data) ui.market.data = loadMpCache(u) || { success: true, underlying: u, date: localDay(), slot: '—', spot: {}, history: [] };
+        if (ui.market.data.technicals && ui.market.data.technicals.interval === '15min') ui.market.data.technicals15m = ui.market.data.technicals;
         ui.market.data.technicals = _tvTfCache[cKey];
+        if (tf === '15min') ui.market.data.technicals15m = _tvTfCache[cKey];
+        saveMpCache(u, ui.market.data);
         _tvLastRange = null;
         renderMarketPulse(document.getElementById('viewRoot'));
         return;
@@ -8395,7 +8438,9 @@
         if (!ui.market.data) ui.market.data = loadMpCache(u) || { success: true, underlying: u, date: localDay(), slot: '—', spot: {}, history: [] };
         _tvTfCache[cKey] = res.technicals;
         if (u !== (ui.market.underlying || 'NIFTY') || tf !== ui.market.fvgTf) return;
+        if (ui.market.data.technicals && ui.market.data.technicals.interval === '15min') ui.market.data.technicals15m = ui.market.data.technicals;
         ui.market.data.technicals = res.technicals;
+        if (res.technicals.interval === '15min') ui.market.data.technicals15m = res.technicals;
         _tvLastRange = null;
         ui.market.fvgErr = '';
         saveMpCache(u, ui.market.data);
@@ -8513,10 +8558,10 @@
     resetBots: () => {
       const cap = Number(prompt('Reset all 7 bots starting capital (₹ each) and clear bot logs?', String(ensureBotsState().capital || 50000)));
       if (!cap || cap < 1000) return;
-      state.bots = { capital: cap, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true, hl_sweep: true }, open: {}, closed: [] };
+      state.bots = { capital: cap, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true, hl_sweep: true }, open: {}, closed: [], lastSigKey: {} };
       saveState();
       renderPaperDesk(document.getElementById('viewRoot'));
-      toast(`All 5 bots reset to ${fmtINR(cap)} each!`, 'xp');
+      toast(`All 7 bots reset to ${fmtINR(cap)} each!`, 'xp');
     },
     togglePaperSlippage: v => { state.paper.slippage = !!v; saveState(); toast(v ? 'Slippage simulation ON (~0.5%)' : 'Slippage simulation OFF', 'xp'); },
     paperPickSync: () => {
