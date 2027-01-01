@@ -3783,13 +3783,24 @@
         return { date: iso.slice(0, 10), hm: iso.slice(11, 16), fullTs: `${iso.slice(0, 19)}+05:30` };
       }
     }
-    // 2) Full ISO timestamp with explicit timezone (Z / +00:00 / +05:30) → convert accurately to IST!
+    // 2) Full ISO timestamp with explicit timezone (Z / +00:00 / +05:30) — convert to IST with mislabeled-Z guard!
     if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
       const ms = Date.parse(s.replace(' ', 'T'));
       if (!isNaN(ms)) {
         const d = new Date(ms + 5.5 * 3600000);
         const iso = d.toISOString();
-        return { date: iso.slice(0, 10), hm: iso.slice(11, 16), fullTs: `${iso.slice(0, 19)}+05:30` };
+        const convHm = iso.slice(11, 16);
+        // Guard against Indian broker APIs mislabeling IST times with trailing 'Z' (e.g., 12:30Z -> 18:00 IST!)
+        const rm = s.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/);
+        if (rm && /Z$/i.test(s)) {
+          const convM = Number(convHm.slice(0, 2)) * 60 + Number(convHm.slice(3, 5));
+          const rawM = Number(rm[2]) * 60 + Number(rm[3]);
+          const inNse = m => m >= (9 * 60) && m <= (15 * 60 + 45);
+          if (!inNse(convM) && inNse(rawM)) {
+            return { date: rm[1], hm: `${rm[2]}:${rm[3]}`, fullTs: `${rm[1]}T${rm[2]}:${rm[3]}:${rm[4] || '00'}+05:30` };
+          }
+        }
+        return { date: iso.slice(0, 10), hm: convHm, fullTs: `${iso.slice(0, 19)}+05:30` };
       }
     }
     // 3) Naive YYYY-MM-DD HH:MM(:SS) → treat as IST wall clock
@@ -6319,8 +6330,11 @@
           <tbody>${logs.map(t => {
       const hold = fmtHoldMins(t.time, t.exitTime, t.date, t.exitDate || t.date);
       const xDay = t.exitDate && t.date && t.exitDate !== t.date;
+      const eMins = parseTimeMins(String(t.time || '').slice(0, 5));
+      const xMins = parseTimeMins(String(t.exitTime || '').slice(0, 5));
+      const isAfterHrs = t.isTestRun || (eMins != null && (eMins < 555 || eMins > 935)) || (xMins != null && (xMins < 555 || xMins > 935));
       return `<tr>
-              <td class="tabular"><small>${esc(t.date || '—')}${xDay ? ` → ${esc(t.exitDate.slice(5))}` : ''}${t.isTestRun ? ` <span class="tag amber" style="font-size:.46rem;padding:1px 4px">TEST</span>` : ''}<br><b>${esc(t.time || '—')}</b> → <b>${esc(t.exitTime || '—')}</b>${hold ? ` <span class="txt-dim">(${hold})</span>` : ''}${t.sigBarTime ? `<br><span class="txt-dim">signal bar ${esc(t.sigBarTime)}</span>` : ''}</small></td>
+              <td class="tabular"><small>${esc(t.date || '—')}${xDay ? ` → ${esc(t.exitDate.slice(5))}` : ''}${isAfterHrs ? ` <span class="tag amber" style="font-size:.46rem;padding:1px 4px" title="Taken or closed outside 09:15–15:30 IST (manual Test-Run or after-hours check)">${t.isTestRun ? 'TEST' : 'AFTER-HRS'}</span>` : ''}<br><b>${esc(t.time || '—')}</b> → <b>${esc(t.exitTime || '—')}</b>${hold ? ` <span class="txt-dim">(${hold})</span>` : ''}${t.sigBarTime ? `<br><span class="txt-dim">signal bar ${esc(t.sigBarTime)}</span>` : ''}</small></td>
               <td><b>${esc(t.botName)}</b></td>
               <td class="tabular">${esc(t.symbol)}${t.entrySpot ? `<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}${t.exitSpot ? `→${t.exitSpot}` : ''}</small>` : ''}</td>
               <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
