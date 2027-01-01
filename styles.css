@@ -636,3 +636,17 @@ table.tbl tbody tr:hover{background:var(--chip)}
 .oi-bar.pe i{left:0;background:var(--win)}
 .oi-bar span{position:relative;z-index:1}
 tr.atm-row td{background:rgba(var(--amber-rgb),.1)!important}
+
+/* Market Pulse Confluence & Strike Cards */
+.pick-card{background:var(--chip);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column}
+.pick-card.ce{border-color:rgba(var(--win-rgb),.42);background:rgba(var(--win-rgb),.05)}
+.pick-card.pe{border-color:rgba(var(--loss-rgb),.42);background:rgba(var(--loss-rgb),.05)}
+.pick-rows{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px}
+.pick-rows>div{background:var(--surface);border-radius:8px;padding:5px 8px}
+.pick-rows span{display:block;font-size:.6rem;color:var(--dim);text-transform:uppercase;font-weight:700}
+.pick-rows b{font-size:.82rem}
+.cf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.cf-row{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;background:var(--chip);font-size:.73rem;flex-wrap:wrap}
+.cf-row .cf-name{font-weight:700;min-width:118px}
+.cf-row small{margin-left:auto;font-size:.67rem}
+@media (max-width:860px){.cf-grid{grid-template-columns:1fr}}

@@ -2133,6 +2133,74 @@
     if (dp <= -0.05) return { label: 'Call Writing ↓', cls: 'loss' };
     return { label: 'Sideways / Flat', cls: 'amber' };
   }
+  function buildOptionsConfluence(mp, hist) {
+    const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {}, tech = mp && mp.technicals, piv = mp && mp.pivots;
+    const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
+    const d15 = (oc && prev) ? round2(oc.pcrOi - prev.pcrOi) : null;
+    const factors = [];
+    let bull = 0, bear = 0;
+    const add = (name, val, vote, note) => {
+      if (vote === 'CE') bull++; else if (vote === 'PE') bear++;
+      factors.push({ name, val, vote, note });
+    };
+    if (tech && tech.ema9 != null && tech.ema21 != null) {
+      add('EMA 9 / 21 (15m)', `${tech.ema9} / ${tech.ema21}`, tech.emaState === 'BULLISH' ? 'CE' : tech.emaState === 'BEARISH' ? 'PE' : 'WAIT', tech.emaState === 'BULLISH' ? 'Short-term momentum up' : tech.emaState === 'BEARISH' ? 'Short-term momentum down' : 'Flat / crossover chop');
+    }
+    if (tech && tech.rsi14 != null) {
+      const v = tech.rsi14 >= 58 ? 'CE' : tech.rsi14 <= 42 ? 'PE' : 'WAIT';
+      const note = tech.rsi14 >= 72 ? 'Strong bull (watch overbought)' : tech.rsi14 <= 28 ? 'Strong bear (watch bounce)' : v === 'WAIT' ? 'Neutral 42–58 chop band' : 'Directional momentum';
+      add('RSI (14 · 15m)', String(tech.rsi14), v, note);
+    }
+    if (tech && tech.vwap != null && spot.ltp) {
+      const diff = round2(spot.ltp - tech.vwap);
+      add('Spot vs VWAP', `${diff >= 0 ? '+' : ''}${diff} pts`, diff > 10 ? 'CE' : diff < -10 ? 'PE' : 'WAIT', `VWAP ${tech.vwap}`);
+    }
+    if (tech && tech.orbHigh != null && tech.orbLow != null && spot.ltp) {
+      const v = spot.ltp > tech.orbHigh ? 'CE' : spot.ltp < tech.orbLow ? 'PE' : 'WAIT';
+      add('Opening Range (ORB)', `${tech.orbLow} – ${tech.orbHigh}`, v, v === 'CE' ? 'Breakout above ORB High' : v === 'PE' ? 'Breakdown below ORB Low' : 'Inside range (chop!)');
+    }
+    if (oc) {
+      add('PCR (OI)', oc.pcrOi.toFixed(2), oc.pcrOi >= 1.15 ? 'CE' : oc.pcrOi <= 0.85 ? 'PE' : 'WAIT', oc.pcrOi >= 1.15 ? 'Put writers dominating' : oc.pcrOi <= 0.85 ? 'Call writers dominating' : 'Balanced 0.85–1.15');
+      if (d15 != null) {
+        add('15m ΔPCR Slope', `${d15 >= 0 ? '+' : ''}${d15.toFixed(2)}`, d15 >= 0.04 ? 'CE' : d15 <= -0.04 ? 'PE' : 'WAIT', d15 >= 0.04 ? 'Rising PCR (fresh puts)' : d15 <= -0.04 ? 'Falling PCR (fresh calls)' : 'Flat last 15m');
+      }
+      add('Net OI Flow (PE−CE Δ)', fmtOI(oc.netOiDiff), oc.netOiDiff > 100000 ? 'CE' : oc.netOiDiff < -100000 ? 'PE' : 'WAIT', oc.netOiDiff > 0 ? 'More put buildup today' : 'More call buildup today');
+    }
+    if (piv && piv.p && spot.ltp) {
+      const d = round2(spot.ltp - piv.p);
+      add('Spot vs Pivot (P)', `${d >= 0 ? '+' : ''}${d} pts`, d > 15 ? 'CE' : d < -15 ? 'PE' : 'WAIT', `Pivot ${piv.p}`);
+    }
+    const diff = bull - bear;
+    let bias = 'WAIT', conviction = 'Chop / Mixed';
+    if (diff >= 2 && bull >= 3) { bias = 'CE'; conviction = diff >= 4 ? 'Strong Confluence' : 'Moderate Confluence'; }
+    else if (diff <= -2 && bear >= 3) { bias = 'PE'; conviction = diff <= -4 ? 'Strong Confluence' : 'Moderate Confluence'; }
+
+    // Build rule-based CE / PE strike candidates from live option chain
+    const picks = [];
+    if (oc && Array.isArray(oc.chain) && (bias === 'CE' || bias === 'PE')) {
+      const step = oc.strikeStep || 50;
+      const lot = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+      const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
+      const wanted = bias === 'CE'
+        ? [{ label: 'Safer (1-ITM)', strike: oc.atmStrike - step }, { label: 'Standard (ATM)', strike: oc.atmStrike }, { label: 'Momentum (1-OTM)', strike: oc.atmStrike + step }]
+        : [{ label: 'Safer (1-ITM)', strike: oc.atmStrike + step }, { label: 'Standard (ATM)', strike: oc.atmStrike }, { label: 'Momentum (1-OTM)', strike: oc.atmStrike - step }];
+      wanted.forEach(w => {
+        const row = oc.chain.find(r => r.strike === w.strike);
+        if (!row) return;
+        const leg = bias === 'CE' ? row.ce : row.pe;
+        if (!leg || !leg.ltp || leg.ltp <= 0) return;
+        const entry = round2(leg.ltp);
+        const sl = round2(entry * 0.75); // 25% premium SL rule
+        const riskPt = Math.max(1, entry - sl);
+        const t1 = round2(entry + riskPt * 1.5);
+        const t2 = round2(entry + riskPt * 2.5);
+        const maxLots = Math.max(1, Math.floor(maxLoss / (riskPt * lot)));
+        picks.push({ label: w.label, strike: w.strike, type: bias, entry, sl, t1, t2, iv: leg.iv || 0, oi: leg.oi || 0, oiChg: leg.oiChg || 0, maxLots, lot });
+      });
+    }
+    return { bull, bear, bias, conviction, factors, picks, tech };
+  }
+
   function computeMarketVerdict(mp, hist) {
     const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {};
     if (!oc) return { regime: 'UNKNOWN', cls: 'amber', title: 'Waiting for Option Chain', desc: 'Fetch live data from Kotak Neo to compute PCR & regime.' };
@@ -2288,6 +2356,52 @@
           <div class="prop-tile"><span>ATM Straddle / Max Pain</span><b class="tabular txt-amber">${oc ? '±' + Math.round(oc.atmStraddle) + 'p' : '—'}</b><small>Max Pain: ${oc ? oc.maxPain : '—'} · ATM ${oc ? oc.atmStrike : '—'}</small></div>
         </div>
       `}
+
+      ${mp ? (function () {
+        const cf = buildOptionsConfluence(mp, hist);
+        const tc = cf.tech;
+        return `
+          <div class="card" style="margin-bottom:16px;border-color:${cf.bias === 'CE' ? 'rgba(var(--win-rgb),.45)' : cf.bias === 'PE' ? 'rgba(var(--loss-rgb),.45)' : 'rgba(var(--amber-rgb),.42)'}">
+            <div class="sec-h" style="margin-top:0">
+              <h2><i class="fas fa-crosshairs ${cf.bias === 'CE' ? 'txt-win' : cf.bias === 'PE' ? 'txt-loss' : 'txt-amber'}"></i> Live CE / PE Confluence &amp; Strike Board</h2>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <span class="tag ${cf.bias === 'CE' ? 'win' : cf.bias === 'PE' ? 'loss' : 'amber'}">${cf.bias === 'WAIT' ? 'WAIT / NO TRADE' : 'FAVOR ' + cf.bias + ' (' + cf.conviction + ')'}</span>
+                <span class="tag">Bull ${cf.bull} : Bear ${cf.bear}</span>
+              </div>
+            </div>
+            <div class="txt-dim" style="font-size:.71rem;margin-bottom:10px">Rule-based technical + OI analysis from live Kotak data (not SEBI investment advice — always confirm on chart &amp; honor your stop-loss).</div>
+
+            ${tc ? `<div class="wf-grid" style="margin-bottom:12px">
+              <div class="wf-box"><span>EMA 9 / 21 (15m)</span><b class="${tc.emaState === 'BULLISH' ? 'txt-win' : tc.emaState === 'BEARISH' ? 'txt-loss' : 'txt-amber'} tabular">${tc.ema9 ?? '—'} / ${tc.ema21 ?? '—'}</b><small class="txt-dim">${tc.emaState}</small></div>
+              <div class="wf-box"><span>RSI (14) / ATR (14)</span><b class="tabular">${tc.rsi14 ?? '—'} <span class="txt-dim" style="font-size:.78rem">/ ${tc.atr14 ? tc.atr14 + 'p' : '—'}</span></b><small class="txt-dim">15m momentum &amp; volatility</small></div>
+              <div class="wf-box"><span>VWAP / ORB (30m)</span><b class="tabular" style="font-size:.95rem">${tc.vwap ?? '—'}</b><small class="txt-dim">ORB: ${tc.orbLow ?? '—'}–${tc.orbHigh ?? '—'}</small></div>
+            </div>` : ''}
+
+            ${cf.bias === 'WAIT' ? `
+              <div class="sig-item warn" style="margin-bottom:12px"><i class="fas fa-hand"></i><div><b>NO TRADE / Wait for Confirmation</b><span>Live signals are split (Bull ${cf.bull} vs Bear ${cf.bear}). Taking forced CE/PE trades in chop burns premiums &amp; brokerage — wait until Spot breaks ORB / Pivot with rising OI flow.</span></div></div>
+            ` : cf.picks.length ? `
+              <div class="grid-3" style="margin-bottom:12px">${cf.picks.map(pk => `
+                <div class="pick-card ${pk.type === 'CE' ? 'ce' : 'pe'}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                    <span class="tag ${pk.type === 'CE' ? 'win' : 'loss'}">${pk.type} · ${esc(pk.label)}</span>
+                    ${pk.iv ? `<small class="txt-dim">IV ${Number(pk.iv).toFixed(1)}%</small>` : ''}
+                  </div>
+                  <b class="tabular" style="font-size:1.18rem;margin:6px 0 4px">${esc(mp.underlying)} ${pk.strike} ${pk.type}</b>
+                  <div class="pick-rows">
+                    <div><span>Est. Entry (LTP)</span><b class="tabular">₹${pk.entry}</b></div>
+                    <div><span>Suggested SL (-25%)</span><b class="tabular txt-loss">₹${pk.sl}</b></div>
+                    <div><span>Target 1 (1:1.5)</span><b class="tabular txt-win">₹${pk.t1}</b></div>
+                    <div><span>Target 2 (1:2.5)</span><b class="tabular txt-win">₹${pk.t2}</b></div>
+                  </div>
+                  <div class="txt-dim" style="font-size:.67rem;margin-top:6px">Max lots for daily risk cap: <b>${pk.maxLots} lot${pk.maxLots === 1 ? '' : 's'}</b> (${pk.maxLots * pk.lot} qty) · OI Δ: ${fmtOI(pk.oiChg)}</div>
+                </div>`).join('')}
+              </div>
+            ` : ''}
+
+            <div class="cf-grid">${cf.factors.map(f => `<div class="cf-row"><span class="cf-name">${esc(f.name)}</span><b class="tabular">${esc(f.val)}</b><span class="tag ${f.vote === 'CE' ? 'win' : f.vote === 'PE' ? 'loss' : 'amber'}" style="font-size:.58rem">${f.vote === 'WAIT' ? 'WAIT' : f.vote}</span><small class="txt-dim">${esc(f.note)}</small></div>`).join('')}</div>
+          </div>
+        `;
+      })() : ''}
 
       <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
