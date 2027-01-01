@@ -151,7 +151,7 @@
     holYear: new Date().getFullYear(),
     holFetching: false,
     market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: false },
-    movers: { loading: false, data: null, err: '', index: 'NIFTY', filter: 'all', sort: 'pts', q: '', auto2m: false, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
+    movers: { loading: false, data: null, err: '', index: 'NIFTY', mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
     kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
@@ -568,7 +568,13 @@
       try {
         resp = await fetch(url.toString(), opts);
       } catch (err) {
-        if (err && err.name === 'AbortError') throw new Error('Request timed out — Apps Script may still be creating your Sheet/Drive folder. Try again.');
+        if (err && err.name === 'AbortError') {
+          if (action === 'kotakIndexMovers') throw new Error('Index Movers timed out (NSE may be throttling Apps Script). Deploy app-script.gs v18 and use Fast (Kotak) mode for ~1s loads.');
+          if (action === 'kotakMarketPulse') throw new Error('Market Pulse timed out — Kotak Neo took too long to respond. Try again.');
+          if (action === 'kotakNewsCatalysts') throw new Error('News feed timed out — try again in a moment.');
+          if (action === 'loginAndGetAll' || action === 'getAll') throw new Error('Request timed out — Apps Script may still be creating your Sheet/Drive folder. Try again.');
+          throw new Error('Request timed out (' + action + '). Please try again.');
+        }
         throw new Error('Failed to reach Apps Script (CORS/permission block). Verify: (1) URL ends in /exec, (2) Who has access = Anyone, (3) Click "Open ?action=ping" below to check in a new tab.');
       } finally { if (timer) clearTimeout(timer); }
       const text = await resp.text();
@@ -595,7 +601,7 @@
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
     kotakMarketPulse(underlying) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY' }, null, 30000); },
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
-    kotakIndexMovers(index) { return this.call('kotakIndexMovers', { index: index || 'NIFTY' }, null, 30000); },
+    kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 18000); },
     kotakNewsCatalysts(query) { return this.call('kotakNewsCatalysts', { query: query || 'NIFTY' }, null, 20000); }
   };
 
@@ -2697,9 +2703,10 @@
     if (!silent && ui.view === 'movers') renderIndexMovers(document.getElementById('viewRoot'));
     try {
       const idx = ui.movers.index || 'NIFTY';
-      const res = await TK_API.kotakIndexMovers(idx);
+      const mode = ui.movers.mode || 'fast';
+      const res = await TK_API.kotakIndexMovers(idx, mode);
       if (!res || !res.success) {
-        ui.movers.err = (res && res.error) || 'Could not fetch Index Movers (deploy app-script.gs v15).';
+        ui.movers.err = (res && res.error) || 'Could not fetch Index Movers (deploy app-script.gs v18).';
         if (!silent) toast(ui.movers.err, 'loss');
         return false;
       }
@@ -2813,6 +2820,10 @@
           <div class="chips">
             <button type="button" class="chip ${idx === 'NIFTY' ? 'active' : ''}" onclick="TK.setMoversIndex('NIFTY')">NIFTY 50</button>
             <button type="button" class="chip ${idx === 'BANKNIFTY' ? 'active' : ''}" onclick="TK.setMoversIndex('BANKNIFTY')">BANKNIFTY</button>
+          </div>
+          <div class="chips" title="Fast uses 1 Kotak Neo batch quote call (~1s). Full fetches all 50 stocks from NSE (slower, can be blocked).">
+            <button type="button" class="chip ${(ui.movers.mode || 'fast') === 'fast' ? 'active' : ''}" onclick="TK.setMoversMode('fast')"><i class="fas fa-bolt"></i> Fast</button>
+            <button type="button" class="chip ${ui.movers.mode === 'nse' ? 'active' : ''}" onclick="TK.setMoversMode('nse')">Full (NSE)</button>
           </div>
           <label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" ${ui.movers.auto2m ? 'checked' : ''} onchange="TK.toggleMoversAuto(this.checked)"><span>Auto 2m</span></label>
           <button type="button" class="btn prim" onclick="TK.fetchIndexMovers(false)" ${ui.movers.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.movers.loading ? 'fa-spin' : ''}"></i> ${ui.movers.loading ? 'Fetching…' : 'Fetch Live Movers'}</button>
@@ -4704,6 +4715,7 @@
     fetchIndexMovers,
     setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversFilter: f => { ui.movers.filter = f; renderIndexMovers(document.getElementById('viewRoot')); },
+    setMoversMode: m => { ui.movers.mode = m === 'nse' ? 'nse' : 'fast'; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversSort: s => { ui.movers.sort = s; renderIndexMovers(document.getElementById('viewRoot')); },
     setMoversQ: q => { ui.movers.q = q; renderIndexMovers(document.getElementById('viewRoot')); },
     toggleMoversAuto: v => { ui.movers.auto2m = !!v; toast(v ? 'Auto-refreshing Movers every 2 min!' : 'Auto 2m OFF', 'xp'); },
