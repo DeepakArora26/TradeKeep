@@ -707,3 +707,37 @@ tr.atm-row td{background:rgba(var(--amber-rgb),.1)!important}
 .vf-pill:hover{border-color:var(--accent)}
 @media (max-width:900px){.vf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:480px){.vf-tile b{font-size:.96rem}}
+
+/* Bloomberg Terminal Strip & Analyst Call Ticket */
+.term-strip{display:flex;gap:1px;overflow-x:auto;border-radius:12px;border:1px solid var(--line-s);background:var(--line);margin-bottom:14px;scrollbar-width:none}
+.term-strip::-webkit-scrollbar{display:none}
+.ts-cell{flex:1 0 auto;min-width:86px;background:var(--surface);padding:7px 10px;display:flex;flex-direction:column;gap:1px}
+.ts-cell span{font-size:.58rem;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);font-weight:700}
+.ts-cell b{font-size:.82rem;font-weight:800;white-space:nowrap}
+.ts-cell small{font-size:.6rem;font-weight:700;line-height:1}
+
+.analyst-ticket{background:var(--surface);border:1px solid var(--line-s);border-radius:16px;padding:15px 16px;margin-bottom:16px;box-shadow:0 6px 24px rgba(0,0,0,.16)}
+.analyst-ticket.win{border-color:rgba(var(--win-rgb),.55);background:linear-gradient(135deg,rgba(var(--win-rgb),.08),var(--surface) 56%)}
+.analyst-ticket.loss{border-color:rgba(var(--loss-rgb),.55);background:linear-gradient(135deg,rgba(var(--loss-rgb),.08),var(--surface) 56%)}
+.analyst-ticket.amber{border-color:rgba(var(--amber-rgb),.5);background:linear-gradient(135deg,rgba(var(--amber-rgb),.07),var(--surface) 56%)}
+.at-top{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:10px}
+.at-conf{min-width:128px;text-align:right}
+.at-conf span{display:block;font-size:.58rem;letter-spacing:.06em;font-weight:800;color:var(--dim)}
+.at-conf b{font-size:1.35rem;font-weight:800;line-height:1.1}
+.at-conf small{font-size:.7rem;color:var(--dim);font-weight:600}
+.at-meter{height:6px;border-radius:999px;background:var(--chip);overflow:hidden;margin-top:4px}
+.at-meter i{display:block;height:100%;border-radius:999px}
+.at-meter i.win{background:var(--win)}
+.at-meter i.loss{background:var(--loss)}
+.at-meter i.amber{background:var(--amber)}
+.at-exec{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.at-exec>div{background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:7px 9px;min-width:0}
+.at-exec span{display:block;font-size:.59rem;text-transform:uppercase;color:var(--dim);font-weight:700;margin-bottom:2px}
+.at-exec b{font-size:.82rem;font-weight:800;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.at-checks{display:flex;flex-wrap:wrap;gap:6px}
+.at-chk{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:999px;font-size:.66rem;font-weight:600;background:var(--chip);border:1px solid var(--line);color:var(--dim)}
+.at-chk.ok{color:var(--win);border-color:rgba(var(--win-rgb),.32);background:rgba(var(--win-rgb),.07)}
+.at-chk.bad{color:var(--loss);border-color:rgba(var(--loss-rgb),.32);background:rgba(var(--loss-rgb),.07)}
+.chart-box.md{height:270px;position:relative}
+@media (max-width:1050px){.at-exec{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:600px){.at-exec{grid-template-columns:repeat(2,minmax(0,1fr))}.at-conf{text-align:left;width:100%}.chart-box.md{height:230px}}

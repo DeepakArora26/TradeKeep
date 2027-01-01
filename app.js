@@ -2486,7 +2486,492 @@
     });
   }
 
+  /* ===================== BLOOMBERG TERMINAL: SECTORS, TREND LOG & TICKER STRIP ===================== */
+  const MV_TREND_KEY = 'tk_mv_trend_v1';
+  const SECTOR_MAP = {
+    HDFCBANK: 'Banks', ICICIBANK: 'Banks', SBIN: 'Banks', KOTAKBANK: 'Banks', AXISBANK: 'Banks',
+    INDUSINDBK: 'Banks', FEDERALBNK: 'Banks', BANKBARODA: 'Banks', PNB: 'Banks', AUBANK: 'Banks', IDFCFIRSTB: 'Banks', BANDHANBNK: 'Banks',
+    INFY: 'IT', TCS: 'IT', HCLTECH: 'IT', TECHM: 'IT', WIPRO: 'IT',
+    RELIANCE: 'Energy', ONGC: 'Energy', NTPC: 'Energy', POWERGRID: 'Energy', COALINDIA: 'Energy',
+    'M&M': 'Auto', MARUTI: 'Auto', 'BAJAJ-AUTO': 'Auto', EICHERMOT: 'Auto', HEROMOTOCO: 'Auto', TATAMOTORS: 'Auto', TMPV: 'Auto',
+    BAJFINANCE: 'FinServ', BAJAJFINSV: 'FinServ', SHRIRAMFIN: 'FinServ', HDFCLIFE: 'FinServ', SBILIFE: 'FinServ', JIOFIN: 'FinServ',
+    ITC: 'FMCG', HINDUNILVR: 'FMCG', NESTLEIND: 'FMCG', TATACONSUM: 'FMCG',
+    BHARTIARTL: 'Telecom',
+    LT: 'Infra/Cem', ULTRACEMCO: 'Infra/Cem', GRASIM: 'Infra/Cem', ADANIPORTS: 'Infra/Cem', ADANIENT: 'Infra/Cem', BEL: 'Infra/Cem',
+    SUNPHARMA: 'Pharma', CIPLA: 'Pharma', DRREDDY: 'Pharma', APOLLOHOSP: 'Pharma',
+    TATASTEEL: 'Metals', HINDALCO: 'Metals', JSWSTEEL: 'Metals',
+    TITAN: 'Consumer', TRENT: 'Consumer', ASIANPAINT: 'Consumer', ETERNAL: 'Consumer', ZOMATO: 'Consumer', INDIGO: 'Consumer'
+  };
+  function getSectorForSymbol(sym) { return SECTOR_MAP[String(sym || '').toUpperCase()] || 'Others'; }
+  function computeSectorBreakdown(stocks) {
+    if (!Array.isArray(stocks) || !stocks.length) return { list: [], lead: null, lag: null, summary: '' };
+    const map = {};
+    stocks.forEach(r => {
+      const sec = getSectorForSymbol(r.symbol);
+      if (!map[sec]) map[sec] = { sector: sec, pts: 0, count: 0, adv: 0, dec: 0, turnCr: 0, buySum: 0 };
+      const s = map[sec];
+      s.pts += Number(r.pts || 0);
+      s.count++;
+      if ((r.pChange || 0) > 0.05) s.adv++;
+      else if ((r.pChange || 0) < -0.05) s.dec++;
+      const t = Number(r.turnoverCr || 0);
+      s.turnCr += t;
+      s.buySum += t * (Number(r.buyPct != null ? r.buyPct : 50) / 100);
+    });
+    const list = Object.keys(map).map(k => {
+      const s = map[k];
+      return { sector: s.sector, pts: round2(s.pts), count: s.count, adv: s.adv, dec: s.dec, turnCr: round2(s.turnCr), buyPct: s.turnCr > 0 ? Math.round((s.buySum / s.turnCr) * 100) : 50 };
+    }).sort((a, b) => b.pts - a.pts);
+    const lead = list[0] || null;
+    const lag = list[list.length - 1] || null;
+    let summary = '';
+    if (lead && lag && lead.pts > 0 && lag.pts < 0 && lead.sector !== lag.sector) {
+      summary = `${lead.sector} pulling (+${lead.pts.toFixed(1)}p) vs ${lag.sector} dragging (${lag.pts.toFixed(1)}p)`;
+    } else if (lead && lead.pts > 0) {
+      summary = `Broad lift led by ${lead.sector} (+${lead.pts.toFixed(1)}p)`;
+    } else if (lag && lag.pts < 0) {
+      summary = `Broad pressure led by ${lag.sector} (${lag.pts.toFixed(1)}p)`;
+    }
+    return { list, lead, lag, summary };
+  }
+  function loadMvTrend(idx) {
+    try {
+      const store = JSON.parse(localStorage.getItem(MV_TREND_KEY) || '{}');
+      return Array.isArray(store[(idx || 'NIFTY') + '_' + localDay()]) ? store[(idx || 'NIFTY') + '_' + localDay()] : [];
+    } catch (e) { return []; }
+  }
+  function recordMvTrend(idx, mv) {
+    if (!mv || !mv.totals) return;
+    try {
+      const store = JSON.parse(localStorage.getItem(MV_TREND_KEY) || '{}');
+      const today = localDay();
+      const k = (idx || 'NIFTY') + '_' + today;
+      const arr = Array.isArray(store[k]) ? store[k] : [];
+      const nowMs = Date.now();
+      const tLbl = new Date(nowMs).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const last = arr[arr.length - 1];
+      const pt = {
+        at: nowMs, t: tLbl,
+        netPts: round2(mv.totals.netPts || 0),
+        buyPct: (mv.volumeFlow && mv.volumeFlow.available) ? mv.volumeFlow.buyPressurePct : 50,
+        spot: mv.spot ? mv.spot.ltp : 0
+      };
+      if (!last || (nowMs - (last.at || 0)) >= 45000) arr.push(pt);
+      else arr[arr.length - 1] = pt;
+      store[k] = arr.slice(-60);
+      // Prune entries older than 3 days
+      const cut = new Date(nowMs - 3 * 86400000).toISOString().slice(0, 10);
+      Object.keys(store).forEach(sk => { const dPart = sk.slice(-10); if (/^\d{4}-\d{2}-\d{2}$/.test(dPart) && dPart < cut) delete store[sk]; });
+      localStorage.setItem(MV_TREND_KEY, JSON.stringify(store));
+    } catch (e) {}
+  }
+  function renderTermStrip(underlying) {
+    const u = underlying === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY';
+    const mp = loadMpCache(u);
+    const mv = loadMvCache(u);
+    const oc = mp && mp.optionChain;
+    const spot = (mp && mp.spot && mp.spot.ltp) ? mp.spot : (mv && mv.spot ? { ltp: mv.spot.ltp, changePct: mv.spot.pChange, change: mv.spot.change } : null);
+    const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+    const sec = mv && mv.stocks ? computeSectorBreakdown(mv.stocks) : null;
+    const fut = oc && oc.metaFuture;
+    const items = [
+      { k: u, v: spot && spot.ltp ? spot.ltp.toLocaleString('en-IN') : '—', cls: spot ? (spot.changePct >= 0 ? 'txt-win' : 'txt-loss') : '', sub: spot ? `${spot.changePct >= 0 ? '+' : ''}${Number(spot.changePct || 0).toFixed(2)}%` : '' },
+      { k: 'PCR(OI)', v: oc ? oc.pcrOi.toFixed(2) : '—', cls: oc ? (oc.pcrOi >= 1.15 ? 'txt-win' : oc.pcrOi <= 0.85 ? 'txt-loss' : 'txt-amber') : '' },
+      { k: 'VOL PCR', v: oc ? (oc.atmPcrVol || oc.pcrVol || 0).toFixed(2) : '—', cls: oc && (oc.atmPcrVol || oc.pcrVol) >= 1.2 ? 'txt-win' : oc && (oc.atmPcrVol || oc.pcrVol) <= 0.8 ? 'txt-loss' : '' },
+      { k: 'STRADDLE', v: oc && oc.atmStraddle ? '±' + Math.round(oc.atmStraddle) + 'p' : '—', cls: 'txt-amber' },
+      { k: 'MAX PAIN', v: oc && oc.maxPain ? String(oc.maxPain) : '—', cls: '' },
+      { k: 'FUTURES', v: fut && fut.buildup ? fut.buildup.replace('BUILDUP', 'BLD').replace('COVERING', 'COV').replace('UNWINDING', 'UNW') : '—', cls: fut ? ((fut.buildup === 'LONG BUILDUP' || fut.buildup === 'SHORT COVERING') ? 'txt-win' : (fut.buildup === 'SHORT BUILDUP' || fut.buildup === 'LONG UNWINDING') ? 'txt-loss' : '') : '' },
+      { k: 'MOVERS', v: mv && mv.totals ? `${mv.totals.netPts >= 0 ? '+' : ''}${mv.totals.netPts.toFixed(0)}p` : '—', cls: mv && mv.totals ? (mv.totals.netPts >= 0 ? 'txt-win' : 'txt-loss') : '' },
+      { k: 'BUY VOL', v: vf ? `${vf.buyPressurePct}%` : '—', cls: vf ? (vf.buyPressurePct >= 58 ? 'txt-win' : vf.buyPressurePct <= 42 ? 'txt-loss' : 'txt-amber') : '' },
+      { k: 'LEAD SEC', v: sec && sec.lead ? `${sec.lead.sector} ${sec.lead.pts >= 0 ? '+' : ''}${sec.lead.pts.toFixed(0)}p` : '—', cls: sec && sec.lead ? (sec.lead.pts >= 0 ? 'txt-win' : 'txt-loss') : '' }
+    ];
+    return `<div class="term-strip" role="region" aria-label="Live terminal ticker">${items.map(it => `<div class="ts-cell"><span>${esc(it.k)}</span><b class="tabular ${it.cls}">${esc(it.v)}</b>${it.sub ? `<small class="${it.cls}">${esc(it.sub)}</small>` : ''}</div>`).join('')}</div>`;
+  }
+
+  /* ===================== BLOOMBERG ANALYST CALL TICKET ===================== */
+  function buildAnalystCallTicket(mp, hist) {
+    const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {}, tech = mp && mp.technicals, piv = mp && mp.pivots;
+    if (!mp || !oc) return null;
+    const cf = buildOptionsConfluence(mp, hist);
+    const mv = loadMvCache(mp.underlying || 'NIFTY');
+    const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+    const sec = mv && mv.stocks ? computeSectorBreakdown(mv.stocks) : null;
+    const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
+    const d15 = prev ? round2(oc.pcrOi - prev.pcrOi) : null;
+    const dSpot15 = (prev && prev.spot) ? round2((spot.ltp || 0) - prev.spot) : null;
+    const isTrapBear = d15 != null && dSpot15 != null && dSpot15 > 15 && d15 < -0.04;
+    const isTrapBull = d15 != null && dSpot15 != null && dSpot15 < -15 && d15 > 0.04;
+    const dayRange = (spot.high > spot.low) ? round2(spot.high - spot.low) : 0;
+    const rangeUsed = (oc.atmStraddle > 0 && dayRange > 0) ? Math.round((dayRange / oc.atmStraddle) * 100) : 0;
+
+    // Cross-desk confidence score (0-100)
+    const totalFactors = Math.max(1, cf.factors.length);
+    const alignedCnt = cf.bias === 'CE' ? cf.bull : cf.bias === 'PE' ? cf.bear : Math.max(cf.bull, cf.bear);
+    const opposeCnt = cf.bias === 'CE' ? cf.bear : cf.bias === 'PE' ? cf.bull : Math.min(cf.bull, cf.bear);
+    let conf = Math.round(((alignedCnt - opposeCnt * 0.5) / totalFactors) * 100);
+    if (rangeUsed >= 85) conf -= 15;
+    if (isTrapBear || isTrapBull) conf = Math.min(conf, 48);
+    if (vf && vf.signal === 'DISTRIBUTION' && cf.bias === 'CE') conf -= 22;
+    if (vf && vf.signal === 'ABSORPTION' && cf.bias === 'PE') conf -= 22;
+    // Check sector agreement (Banks + IT + Energy)
+    let secNote = '';
+    if (sec && sec.list.length >= 2) {
+      const posSec = sec.list.filter(x => x.pts > 3).length;
+      const negSec = sec.list.filter(x => x.pts < -3).length;
+      if (cf.bias === 'CE' && posSec >= 3 && negSec <= 1) { conf += 10; secNote = `Broad sector alignment (${posSec} sectors pulling up)`; }
+      else if (cf.bias === 'PE' && negSec >= 3 && posSec <= 1) { conf += 10; secNote = `Broad sector selloff (${negSec} sectors dragging down)`; }
+      else if (posSec >= 2 && negSec >= 2) { conf -= 10; secNote = `Sector split (${sec.summary || 'mixed'}) — chop risk!`; }
+    }
+    conf = Math.max(5, Math.min(92, conf));
+
+    let action = 'WAIT', actionCls = 'amber', setup = 'Theta Chop — Stand Aside';
+    let spotSl = null;
+    if (isTrapBear || (vf && vf.signal === 'DISTRIBUTION' && cf.bias !== 'PE')) {
+      action = 'TRAP'; actionCls = 'loss'; setup = 'Distribution Trap — Do NOT Chase CE';
+    } else if (isTrapBull && cf.bias !== 'CE') {
+      action = 'ABSORB'; actionCls = 'win'; setup = 'Dip Absorption — Do NOT Panic-Buy PE';
+    } else if (cf.bias === 'CE' && conf >= 45) {
+      action = 'CE'; actionCls = 'win';
+      setup = (oc.metaFuture && oc.metaFuture.buildup === 'SHORT COVERING') ? 'Short-Covering Squeeze (CE)' : 'Bullish Trend Pullback (CE)';
+      const anchors = [tech && tech.vwap, oc.maxPeStrike, piv && piv.p, spot.low].filter(v => v && v < spot.ltp);
+      spotSl = anchors.length ? Math.round(Math.max.apply(null, anchors)) : null;
+    } else if (cf.bias === 'PE' && conf >= 45) {
+      action = 'PE'; actionCls = 'loss';
+      setup = (oc.metaFuture && oc.metaFuture.buildup === 'LONG UNWINDING') ? 'Long-Unwinding Breakdown (PE)' : 'Bearish Trend Pullback (PE)';
+      const anchors = [tech && tech.vwap, oc.maxCeStrike, piv && piv.p, spot.high].filter(v => v && v > spot.ltp);
+      spotSl = anchors.length ? Math.round(Math.min.apply(null, anchors)) : null;
+    }
+
+    const bestPick = (action === 'CE' || action === 'PE') ? (cf.picks.find(p => p.label.indexOf('ATM') !== -1) || cf.picks[0] || null) : null;
+    const checks = cf.factors.map(f => ({
+      name: f.name, val: f.val, vote: f.vote,
+      state: (action === 'CE' || action === 'PE') ? (f.vote === action ? 'ok' : f.vote === 'WAIT' ? 'neu' : 'bad') : (f.vote === 'WAIT' ? 'neu' : 'ok')
+    }));
+    return { action, actionCls, setup, conf, rangeUsed, secNote, spotSl, bestPick, checks, bull: cf.bull, bear: cf.bear, cf };
+  }
+
+  /* ===================== BLOOMBERG CHARTS: MARKET PULSE & INDEX MOVERS ===================== */
+  function makeVLinePlugin(markers) {
+    return {
+      id: 'tkVLines_' + Math.random().toString(36).slice(2, 6),
+      afterDatasetsDraw(chart) {
+        if (!markers || !markers.length) return;
+        const { ctx, chartArea, scales } = chart;
+        if (!chartArea || !scales || !scales.x) return;
+        markers.forEach(m => {
+          if (m.idx < 0 || m.idx >= chart.data.labels.length) return;
+          const x = scales.x.getPixelForValue(m.idx);
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = m.color || '#f59e0b';
+          ctx.lineWidth = 1.6;
+          ctx.moveTo(x, chartArea.top);
+          ctx.lineTo(x, chartArea.bottom);
+          ctx.stroke();
+          ctx.fillStyle = m.color || '#f59e0b';
+          ctx.font = '700 10px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(m.label, x, Math.max(10, chartArea.top - 4));
+          ctx.restore();
+        });
+      }
+    };
+  }
+
+  function drawPulseTerminalCharts(mp, hist) {
+    if (typeof Chart === 'undefined') return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+    const oc = mp && mp.optionChain;
+
+    // 1) OI Wall Profile (ATM±8) with Spot & Max Pain markers
+    if (oc && Array.isArray(oc.chain) && oc.chain.length) {
+      const labels = oc.chain.map(r => String(r.strike));
+      const atmIdx = oc.chain.findIndex(r => r.strike === oc.atmStrike);
+      const mpIdx = oc.chain.findIndex(r => r.strike === oc.maxPain);
+      const markers = [];
+      if (atmIdx >= 0) markers.push({ idx: atmIdx, color: '#f59e0b', label: 'SPOT' });
+      if (mpIdx >= 0 && mpIdx !== atmIdx) markers.push({ idx: mpIdx, color: '#06b6d4', label: 'MP' });
+
+      const elOi = document.getElementById('oiWallChart');
+      if (elOi) {
+        ui.charts.oiWall = new Chart(elOi.getContext('2d'), {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [
+              { label: 'Call OI (Res)', data: oc.chain.map(r => r.ce.oi || 0), backgroundColor: 'rgba(239,68,68,.75)', borderRadius: 4 },
+              { label: 'Put OI (Sup)', data: oc.chain.map(r => r.pe.oi || 0), backgroundColor: 'rgba(16,185,129,.75)', borderRadius: 4 }
+            ]
+          },
+          plugins: [makeVLinePlugin(markers)],
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            layout: { padding: { top: 14 } },
+            plugins: { legend: { labels: { color: tickC, boxWidth: 11 } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${fmtOI(c.parsed.y)}` } } },
+            scales: { x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } }, y: { grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtOI(v) } } }
+          }
+        });
+      }
+
+      // 2) Fresh Intraday OI Δ by Strike
+      const elChg = document.getElementById('oiChgChart');
+      if (elChg) {
+        ui.charts.oiChg = new Chart(elChg.getContext('2d'), {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [
+              { label: 'Call OI Δ', data: oc.chain.map(r => r.ce.oiChg || 0), backgroundColor: 'rgba(239,68,68,.78)', borderRadius: 4 },
+              { label: 'Put OI Δ', data: oc.chain.map(r => r.pe.oiChg || 0), backgroundColor: 'rgba(16,185,129,.78)', borderRadius: 4 }
+            ]
+          },
+          plugins: [makeVLinePlugin(atmIdx >= 0 ? [{ idx: atmIdx, color: '#f59e0b', label: 'SPOT' }] : [])],
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            layout: { padding: { top: 14 } },
+            plugins: { legend: { labels: { color: tickC, boxWidth: 11 } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${fmtOI(c.parsed.y)}` } } },
+            scales: { x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } }, y: { grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtOI(v) } } }
+          }
+        });
+      }
+
+      // 3) IV Skew / Smile Curve (if IV exists)
+      const hasIv = oc.chain.some(r => (r.ce.iv || 0) > 0 || (r.pe.iv || 0) > 0);
+      const elIv = document.getElementById('ivSmileChart');
+      if (elIv && hasIv) {
+        ui.charts.ivSmile = new Chart(elIv.getContext('2d'), {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [
+              { label: 'Call IV %', data: oc.chain.map(r => r.ce.iv || null), borderColor: '#ef4444', backgroundColor: 'rgba(239,68,68,.08)', tension: 0.3, spanGaps: true, borderWidth: 2, pointRadius: 2.5 },
+              { label: 'Put IV %', data: oc.chain.map(r => r.pe.iv || null), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,.08)', tension: 0.3, spanGaps: true, borderWidth: 2, pointRadius: 2.5 }
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: tickC, boxWidth: 11 } } },
+            scales: { x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } }, y: { grid: { color: gridC }, ticks: { color: tickC, callback: v => v + '%' } } }
+          }
+        });
+      }
+    }
+
+    // 4) ATM Straddle Decay Curve (15m)
+    if (hist && hist.length) {
+      const elStr = document.getElementById('straddleChart');
+      if (elStr && hist.some(h => h.atmStraddle > 0)) {
+        ui.charts.straddle = new Chart(elStr.getContext('2d'), {
+          type: 'line',
+          data: {
+            labels: hist.map(h => h.slot),
+            datasets: [
+              { label: 'ATM Straddle (₹)', data: hist.map(h => h.atmStraddle || null), borderColor: '#a855f7', backgroundColor: 'rgba(168,85,247,.14)', fill: true, yAxisID: 'y', tension: 0.25, borderWidth: 2.4, pointRadius: 3 },
+              { label: 'Spot', data: hist.map(h => h.spot || null), borderColor: '#06b6d4', yAxisID: 'y1', tension: 0.25, borderDash: [4, 3], borderWidth: 2, pointRadius: 2 }
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: tickC, boxWidth: 11 } } },
+            scales: {
+              x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } },
+              y: { position: 'left', grid: { color: gridC }, ticks: { color: '#a855f7', callback: v => '₹' + Math.round(v) } },
+              y1: { position: 'right', grid: { display: false }, ticks: { color: '#06b6d4' } }
+            }
+          }
+        });
+      }
+
+      // 5) 15-Min CE vs PE Option Volume Δ Bars
+      const elVd = document.getElementById('volDeltaChart');
+      if (elVd && hist.length >= 2) {
+        const vLabels = [], dCe = [], dPe = [];
+        for (let i = 1; i < hist.length; i++) {
+          const cur = hist[i], pv = hist[i - 1];
+          const cv = (cur.ceVol && pv.ceVol && cur.ceVol >= pv.ceVol) ? (cur.ceVol - pv.ceVol) : 0;
+          const pvD = (cur.peVol && pv.peVol && cur.peVol >= pv.peVol) ? (cur.peVol - pv.peVol) : 0;
+          vLabels.push(cur.slot); dCe.push(cv); dPe.push(pvD);
+        }
+        ui.charts.volDelta = new Chart(elVd.getContext('2d'), {
+          type: 'bar',
+          data: {
+            labels: vLabels,
+            datasets: [
+              { label: 'Δ CE Vol', data: dCe, backgroundColor: 'rgba(239,68,68,.78)', borderRadius: 4 },
+              { label: 'Δ PE Vol', data: dPe, backgroundColor: 'rgba(16,185,129,.78)', borderRadius: 4 }
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: tickC, boxWidth: 11 } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${fmtOI(c.parsed.y)}` } } },
+            scales: { x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } }, y: { grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtOI(v) } } }
+          }
+        });
+      }
+    }
+  }
+
+  function drawMoversCharts(mv, trend, sec) {
+    if (typeof Chart === 'undefined' || !mv || !Array.isArray(mv.stocks) || !mv.stocks.length) return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+
+    // 1) Diverging Pullers vs Draggers Bar Chart
+    const elPts = document.getElementById('mvPtsChart');
+    if (elPts) {
+      const pulls = (mv.topPullers || []).slice(0, 7);
+      const drags = (mv.topDraggers || []).slice(0, 7).slice().reverse();
+      const combined = pulls.concat(drags).sort((a, b) => b.pts - a.pts);
+      ui.charts.mvPts = new Chart(elPts.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: combined.map(x => x.symbol),
+          datasets: [{
+            label: 'Index Pts',
+            data: combined.map(x => x.pts),
+            backgroundColor: combined.map(x => x.pts >= 0 ? 'rgba(16,185,129,.82)' : 'rgba(239,68,68,.82)'),
+            borderRadius: 4
+          }]
+        },
+        options: {
+          indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.parsed.x >= 0 ? '+' : ''}${c.parsed.x.toFixed(2)} pts` } } },
+          scales: {
+            x: { grid: { color: gridC }, ticks: { color: tickC, callback: v => (v > 0 ? '+' : '') + v } },
+            y: { grid: { display: false }, ticks: { color: tickC, font: { size: 10, weight: '600' } } }
+          }
+        }
+      });
+    }
+
+    // 2) Sector Tug-of-War Chart
+    const elSec = document.getElementById('mvSectorChart');
+    if (elSec && sec && sec.list.length) {
+      ui.charts.mvSec = new Chart(elSec.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: sec.list.map(x => x.sector),
+          datasets: [{
+            label: 'Sector Pts',
+            data: sec.list.map(x => x.pts),
+            backgroundColor: sec.list.map(x => x.pts >= 0 ? 'rgba(16,185,129,.8)' : 'rgba(239,68,68,.8)'),
+            borderRadius: 4
+          }]
+        },
+        options: {
+          indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.parsed.x >= 0 ? '+' : ''}${c.parsed.x.toFixed(1)} pts (${sec.list[c.dataIndex].adv}↑/${sec.list[c.dataIndex].dec}↓)` } } },
+          scales: {
+            x: { grid: { color: gridC }, ticks: { color: tickC, callback: v => (v > 0 ? '+' : '') + v } },
+            y: { grid: { display: false }, ticks: { color: tickC, font: { size: 10, weight: '600' } } }
+          }
+        }
+      });
+    }
+
+    // 3) Volume Pressure Bubble Plot (X = Day %, Y = Buy Pressure %, r = Turnover)
+    const elBub = document.getElementById('mvVolBubbleChart');
+    if (elBub && mv.stocks.some(s => (s.turnoverCr || 0) > 0)) {
+      const maxT = Math.max(1, ...mv.stocks.map(s => s.turnoverCr || 0));
+      const pts = mv.stocks.slice(0, 35).map(s => ({
+        x: round2(s.pChange || 0),
+        y: s.buyPct != null ? s.buyPct : 50,
+        r: Math.max(4, Math.min(18, Math.sqrt((s.turnoverCr || 1) / maxT) * 18)),
+        sym: s.symbol, turn: s.turnoverCr || 0, sig: s.volSignal || 'FLAT'
+      }));
+      ui.charts.mvBub = new Chart(elBub.getContext('2d'), {
+        type: 'bubble',
+        data: {
+          datasets: [{
+            label: 'Stocks',
+            data: pts,
+            backgroundColor: pts.map(p => (p.sig === 'BUY VOL' || p.sig === 'ABSORB') ? 'rgba(16,185,129,.58)' : (p.sig === 'SELL VOL' || p.sig === 'REJECT') ? 'rgba(239,68,68,.58)' : 'rgba(245,158,11,.55)'),
+            borderColor: pts.map(p => (p.sig === 'BUY VOL' || p.sig === 'ABSORB') ? '#10b981' : (p.sig === 'SELL VOL' || p.sig === 'REJECT') ? '#ef4444' : '#f59e0b'),
+            borderWidth: 1.2
+          }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: c => { const d = c.raw; return `${d.sym}: ${d.x >= 0 ? '+' : ''}${d.x}% · Buy ${d.y}% · ₹${d.turn.toFixed(0)}Cr (${d.sig})`; } } }
+          },
+          scales: {
+            x: { title: { display: true, text: 'Day % Change', color: tickC, font: { size: 10 } }, grid: { color: gridC }, ticks: { color: tickC, callback: v => v + '%' } },
+            y: { min: 0, max: 100, title: { display: true, text: 'Buy Pressure % (CLV)', color: tickC, font: { size: 10 } }, grid: { color: gridC }, ticks: { color: tickC, callback: v => v + '%' } }
+          }
+        }
+      });
+    }
+
+    // 4) Intraday Net Points vs Buy % Trend
+    const elTr = document.getElementById('mvTrendChart');
+    if (elTr && Array.isArray(trend) && trend.length >= 2) {
+      ui.charts.mvTr = new Chart(elTr.getContext('2d'), {
+        type: 'line',
+        data: {
+          labels: trend.map(t => t.t),
+          datasets: [
+            { label: 'Net Pts', data: trend.map(t => t.netPts), borderColor: '#06b6d4', backgroundColor: 'rgba(6,182,212,.12)', fill: true, yAxisID: 'y', tension: 0.28, borderWidth: 2.2, pointRadius: 2.5 },
+            { label: 'Buy Vol %', data: trend.map(t => t.buyPct), borderColor: '#10b981', yAxisID: 'y1', tension: 0.28, borderDash: [4, 3], borderWidth: 2, pointRadius: 2 }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: tickC, boxWidth: 11 } } },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } },
+            y: { position: 'left', grid: { color: gridC }, ticks: { color: '#06b6d4', callback: v => (v > 0 ? '+' : '') + v } },
+            y1: { position: 'right', min: 0, max: 100, grid: { display: false }, ticks: { color: '#10b981', callback: v => v + '%' } }
+          }
+        }
+      });
+    }
+  }
+
+  function drawSizePnlScatter(trades) {
+    const el = document.getElementById('sizePnlChart');
+    if (!el || typeof Chart === 'undefined' || !trades || !trades.length) return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+    const lot = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+    const pts = trades.filter(t => t.qty > 0).map(t => ({
+      x: round2(t.qty / lot),
+      y: round2(t.pnl || 0),
+      sym: t.symbol, dt: t.date
+    }));
+    if (!pts.length) return;
+    ui.charts.sizePnl = new Chart(el.getContext('2d'), {
+      type: 'scatter',
+      data: {
+        datasets: [{
+          label: 'Trades',
+          data: pts,
+          pointRadius: 5,
+          backgroundColor: pts.map(p => p.y >= 0 ? 'rgba(16,185,129,.72)' : 'rgba(239,68,68,.72)')
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: { callbacks: { label: c => `${c.raw.sym} (${c.raw.dt}): ${c.raw.x} lot(s) → ${fmtINR(c.raw.y, true)}` } }
+        },
+        scales: {
+          x: { title: { display: true, text: 'Position Size (Lots)', color: tickC, font: { size: 10 } }, grid: { color: gridC }, ticks: { color: tickC } },
+          y: { title: { display: true, text: 'Net P&L (₹)', color: tickC, font: { size: 10 } }, grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtShortINR(v) } }
+        }
+      }
+    });
+  }
+
   function renderMarketPulse(root) {
+    destroyCharts();
     const today = localDay();
     if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY');
     const mp = ui.market.data;
@@ -2504,8 +2989,8 @@
     root.innerHTML = `
       <div class="ph">
         <div>
-          <h1>Market Pulse &amp; 15-Min PCR Tracker</h1>
-          <p>Live <b>${esc(ui.market.underlying)}</b> Option Chain, 15-min PCR delta, OI writing walls, Max Pain, ATM Straddle &amp; chop regime${mp && mp.fetchedAt ? ` · <span class="txt-amber">Last fetched ${new Date(mp.fetchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}.</p>
+          <h1>Options Desk Terminal <span class="tag accent" style="vertical-align:middle;font-size:.58rem">LIVE</span></h1>
+          <p>Live <b>${esc(ui.market.underlying)}</b> Analyst Call Ticket, OI walls, Straddle decay, Option Volume Δ &amp; 15m PCR tracker${mp && mp.fetchedAt ? ` · <span class="txt-amber">Updated ${new Date(mp.fetchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}.</p>
         </div>
         <div class="ph-actions">
           <div class="chips">${['NIFTY', 'BANKNIFTY'].map(u => `<button type="button" class="chip ${ui.market.underlying === u ? 'active' : ''}" onclick="TK.setMarketUnderlying('${u}')">${u}</button>`).join('')}</div>
@@ -2514,6 +2999,8 @@
           <button type="button" class="btn prim" onclick="TK.fetchMarketPulse(false)" ${ui.market.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.market.loading ? 'fa-spin' : ''}"></i> ${ui.market.loading ? 'Fetching…' : 'Fetch Live Pulse'}</button>
         </div>
       </div>
+
+      ${renderTermStrip(ui.market.underlying)}
 
       ${ui.market.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Market Data Notice</b><span>${esc(ui.market.err)}</span></div></div>` : ''}
       ${mp && mp.warnings && mp.warnings.length ? `<div class="breaker warn" style="margin-bottom:14px"><i class="fas fa-circle-info txt-amber"></i><div><b>Partial Feed Warning</b><span>${esc(mp.warnings.join(' · '))}</span></div></div>` : ''}
@@ -2536,6 +3023,38 @@
             <span>${esc(verdict.desc)}${verdict.regime === 'SIDEWAYS' && chopHist.count ? ` · Your past ${chopHist.count} chop day(s) cost <b>${fmtINR(chopHist.totalPnl)}</b>.` : ''}</span>
           </div>
         </div>
+
+        ${(function () {
+          const tk = buildAnalystCallTicket(mp, hist);
+          if (!tk) return '';
+          const actLabel = tk.action === 'CE' ? 'CALL BUY (CE)' : tk.action === 'PE' ? 'PUT BUY (PE)' : tk.action === 'TRAP' ? 'TRAP — AVOID CE' : tk.action === 'ABSORB' ? 'ABSORB — AVOID PE' : 'STAND ASIDE';
+          return `<div class="analyst-ticket ${tk.actionCls}">
+            <div class="at-top">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="tag ${tk.actionCls}" style="font-size:.66rem;letter-spacing:.04em">${actLabel}</span>
+                  <b style="font-size:.98rem">${esc(tk.setup)}</b>
+                </div>
+                <div class="txt-dim" style="font-size:.71rem;margin-top:3px">Multi-desk conviction: Options OI + ΔPCR + Futures + Volume + Sectors${tk.secNote ? ' · <b>' + esc(tk.secNote) + '</b>' : ''}</div>
+              </div>
+              <div class="at-conf">
+                <span>CONFIDENCE</span>
+                <b class="tabular ${tk.actionCls === 'win' ? 'txt-win' : tk.actionCls === 'loss' ? 'txt-loss' : 'txt-amber'}">${tk.conf}<small>/100</small></b>
+                <div class="at-meter"><i class="${tk.actionCls}" style="width:${tk.conf}%"></i></div>
+              </div>
+            </div>
+            ${tk.bestPick ? `<div class="at-exec">
+              <div><span>Best Strike</span><b class="tabular">${esc(mp.underlying)} ${tk.bestPick.strike} ${tk.bestPick.type}</b></div>
+              <div><span>Est. Entry (LTP)</span><b class="tabular">₹${tk.bestPick.entry}</b></div>
+              <div><span>Opt SL (-25%)</span><b class="tabular txt-loss">₹${tk.bestPick.sl}</b></div>
+              <div><span>Spot SL Level</span><b class="tabular txt-amber">${tk.spotSl ? tk.spotSl.toLocaleString('en-IN') : 'Key Swing'}</b></div>
+              <div><span>Target 1 / T2</span><b class="tabular txt-win">₹${tk.bestPick.t1} / ₹${tk.bestPick.t2}</b></div>
+              <div><span>Max Safe Lots</span><b class="tabular">${tk.bestPick.maxLots} lot${tk.bestPick.maxLots === 1 ? '' : 's'}</b></div>
+            </div>` : ''}
+            <div class="at-checks">${tk.checks.map(c => `<span class="at-chk ${c.state}"><i class="fas ${c.state === 'ok' ? 'fa-circle-check' : c.state === 'bad' ? 'fa-circle-xmark' : 'fa-circle-minus'}"></i> ${esc(c.name)}</span>`).join('')}</div>
+            <div class="txt-dim" style="font-size:.64rem;margin-top:8px">Analyst desk model from live Kotak Neo data — rule-based confluence, NOT SEBI-registered investment advice. Always honor your stop-loss.</div>
+          </div>`;
+        })()}
 
         ${(function () {
           const br = buildSmartMarketBrief(mp, hist);
@@ -2621,23 +3140,52 @@
         `;
       })() : ''}
 
+      ${oc && oc.chain && oc.chain.length ? `
+        <div class="grid-2" style="margin-bottom:16px">
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2>OI Build-Up Profile (ATM ± 8)</h2><span class="tag amber">SPOT &amp; MP Lines</span></div>
+            <div class="chart-box sm"><canvas id="oiWallChart"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2>Fresh Intraday OI Δ (Today)</h2><span class="tag">Writing vs Unwinding</span></div>
+            <div class="chart-box sm"><canvas id="oiChgChart"></canvas></div>
+          </div>
+        </div>
+      ` : ''}
+
       <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
           <div class="sec-h" style="margin-top:0"><h2>15-Min PCR vs ${esc(ui.market.underlying)} Spot</h2><span class="tag">${hist.length} bar(s)</span></div>
           ${hist.length ? `<div class="chart-box sm"><canvas id="pcrChart"></canvas></div>` : `<div class="empty" style="padding:26px"><p>Each 15-min snapshot builds your intraday PCR curve here.</p></div>`}
         </div>
         <div class="card">
-          <div class="sec-h" style="margin-top:0"><h2>Intraday Pivots &amp; Straddle Range</h2></div>
-          ${mp && mp.pivots ? `
-            <div class="yr-meta" style="margin-bottom:10px">
-              <div><span>Pivot (P)</span><b class="tabular">${mp.pivots.p}</b></div>
-              <div><span>R1 / R2</span><b class="tabular txt-loss">${mp.pivots.r1} / ${mp.pivots.r2}</b></div>
-              <div><span>S1 / S2</span><b class="tabular txt-win">${mp.pivots.s1} / ${mp.pivots.s2}</b></div>
-              <div><span>Expected Range</span><b class="tabular txt-amber">${oc && spot.ltp ? Math.round(spot.ltp - oc.atmStraddle) + ' – ' + Math.round(spot.ltp + oc.atmStraddle) : '—'}</b></div>
-            </div>
-          ` : ''}
-          <div class="ins-item"><span class="ico sm sky"><i class="fas fa-clock"></i></span><div><b>Background 15-Min Recording (Optional)</b><span>In Apps Script editor, run <code>setupPcr15MinTrigger()</code> once to log NIFTY PCR every 15 min (Mon–Fri 09:15–15:35 IST) even while your browser is closed!</span></div></div>
+          <div class="sec-h" style="margin-top:0"><h2>ATM Straddle Decay (Theta Watch)</h2><span class="tag">${oc && oc.atmStraddle ? '±' + Math.round(oc.atmStraddle) + 'p' : '—'}</span></div>
+          ${hist.some(h => h.atmStraddle > 0) ? `<div class="chart-box sm"><canvas id="straddleChart"></canvas></div>` : `<div class="empty" style="padding:26px"><p>Falling straddle price warns buyers of IV/theta crush.</p></div>`}
         </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:16px">
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>15-Min CE vs PE Option Volume Δ</h2><span class="tag">Burst Detector</span></div>
+          ${hist.length >= 2 ? `<div class="chart-box sm"><canvas id="volDeltaChart"></canvas></div>` : `<div class="empty" style="padding:24px"><p>Logs fresh Call vs Put volume spikes after 2+ snapshots.</p></div>`}
+        </div>
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>IV Skew / Smile Curve</h2><span class="tag">${oc && oc.avgAtmIv ? 'ATM ' + oc.avgAtmIv + '%' : 'Live'}</span></div>
+          ${(oc && oc.chain && oc.chain.some(r => (r.ce.iv || 0) > 0 || (r.pe.iv || 0) > 0)) ? `<div class="chart-box sm"><canvas id="ivSmileChart"></canvas></div>` : `<div class="empty" style="padding:24px"><p>Kotak did not return non-zero Greeks/IV on this expiry snapshot.</p></div>`}
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <div class="sec-h" style="margin-top:0"><h2>Intraday Pivots &amp; Straddle Range</h2></div>
+        ${mp && mp.pivots ? `
+          <div class="yr-meta" style="margin-bottom:10px">
+            <div><span>Pivot (P)</span><b class="tabular">${mp.pivots.p}</b></div>
+            <div><span>R1 / R2</span><b class="tabular txt-loss">${mp.pivots.r1} / ${mp.pivots.r2}</b></div>
+            <div><span>S1 / S2</span><b class="tabular txt-win">${mp.pivots.s1} / ${mp.pivots.s2}</b></div>
+            <div><span>Expected Range</span><b class="tabular txt-amber">${oc && spot.ltp ? Math.round(spot.ltp - oc.atmStraddle) + ' – ' + Math.round(spot.ltp + oc.atmStraddle) : '—'}</b></div>
+          </div>
+        ` : ''}
+        <div class="ins-item"><span class="ico sm sky"><i class="fas fa-clock"></i></span><div><b>Background 15-Min Recording (Optional)</b><span>In Apps Script editor, run <code>setupPcr15MinTrigger()</code> once to log NIFTY PCR every 15 min (Mon–Fri 09:15–15:35 IST) even while your browser is closed!</span></div></div>
       </div>
 
       <div class="card" style="margin-bottom:16px">
@@ -2691,6 +3239,7 @@
         })()}
       </div>` : ''}`;
     if (hist.length) drawPcrChart(hist);
+    drawPulseTerminalCharts(mp, hist);
   }
 
   /* ===================== INDEX MOVERS: NIFTY 50 & BANKNIFTY PULLERS / DRAGGERS ===================== */
@@ -2713,6 +3262,7 @@
       }
       ui.movers.data = res;
       saveMvCache(idx, res);
+      recordMvTrend(idx, res);
       if (!silent) toast(`${idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50'} movers updated!`, 'win');
       return true;
     } catch (e) {
@@ -2785,11 +3335,14 @@
   }
 
   function renderIndexMovers(root) {
+    destroyCharts();
     const idx = ui.movers.index || 'NIFTY';
     if (!ui.movers.data) ui.movers.data = loadMvCache(idx);
     const mv = ui.movers.data;
     const label = idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50';
     const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+    const sec = mv && Array.isArray(mv.stocks) ? computeSectorBreakdown(mv.stocks) : null;
+    const trend = loadMvTrend(idx);
 
     let rows = (mv && Array.isArray(mv.stocks)) ? mv.stocks.slice() : [];
     const q = (ui.movers.q || '').trim().toLowerCase();
@@ -2831,6 +3384,7 @@
         </div>
       </div>
 
+      ${renderTermStrip(idx)}
       ${ui.movers.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Movers Error</b><span>${esc(ui.movers.err)}</span></div></div>` : ''}
       ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load all ${idx === 'BANKNIFTY' ? '12 BANKNIFTY' : '50 NIFTY 50'} stocks directly from <b>Kotak Neo API</b> — live price, volume pressure, buy/sell signal &amp; point contribution.<br><span class="txt-dim" style="font-size:.73rem">Auto-resolves all tokens from Kotak's <code>nse_cm</code> scrip master (cached 7 days). Needs <b>app-script.gs v19</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
         <div class="sig-item ${mv.verdict.cls === 'win' ? 'ok' : mv.verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
@@ -2877,6 +3431,29 @@
 
         <div class="sec-h" style="margin-top:4px"><h2>Top 5 Heavyweights <span class="sub">Watch these first before buying CE/PE</span></h2></div>
         <div class="mv-hw-grid">${mv.heavyweights.map(h => `<div class="mv-hw ${h.pts >= 0 ? 'up' : 'dn'}" style="cursor:pointer" title="Click for live ${esc(h.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(h.symbol)}')"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(h.symbol)}</b><span class="tag" style="font-size:.58rem">${h.weight.toFixed(1)}% wt</span></div><div class="tabular ${h.pts >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.18rem;font-weight:800;margin:4px 0">${h.pts >= 0 ? '+' : ''}${h.pts.toFixed(1)} pts</div><div class="txt-dim tabular" style="font-size:.71rem">₹${h.ltp.toLocaleString('en-IN')} · <b class="${h.pChange >= 0 ? 'txt-win' : 'txt-loss'}">${h.pChange >= 0 ? '+' : ''}${h.pChange.toFixed(2)}%</b></div></div>`).join('')}</div>
+
+        <div class="grid-2" style="margin-bottom:16px">
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2>Pullers vs Draggers (Points)</h2><span class="tag">Top 14 Movers</span></div>
+            <div class="chart-box md"><canvas id="mvPtsChart"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2>Sector Tug-of-War</h2>${sec && sec.lead ? `<span class="tag ${sec.lead.pts >= 0 ? 'win' : 'loss'}">${esc(sec.lead.sector)}</span>` : ''}</div>
+            ${sec && sec.summary ? `<div class="txt-dim" style="font-size:.72rem;margin:-4px 0 6px">${esc(sec.summary)}</div>` : ''}
+            <div class="chart-box md"><canvas id="mvSectorChart"></canvas></div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:16px">
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2>Volume Pressure Bubble Map</h2><span class="tag">Size = ₹ Cr</span></div>
+            ${mv.stocks.some(s => (s.turnoverCr || 0) > 0) ? `<div class="chart-box sm"><canvas id="mvVolBubbleChart"></canvas></div><div class="txt-dim" style="font-size:.66rem;margin-top:5px">Top-left green = <b>ABSORB</b> (dip buying) · Bottom-right red = <b>REJECT</b> (selling into strength).</div>` : `<div class="empty" style="padding:20px"><p>Fetch fresh Kotak data to map turnover pressure.</p></div>`}
+          </div>
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2>Intraday Net Pts &amp; Buy Vol %</h2><span class="tag">${trend.length} pt(s)</span></div>
+            ${trend.length >= 2 ? `<div class="chart-box sm"><canvas id="mvTrendChart"></canvas></div>` : `<div class="empty" style="padding:20px"><p>Keep <b>Auto 2m</b> ON (or fetch again after 1 min) to plot today's live breadth &amp; volume trend.</p></div>`}
+          </div>
+        </div>
 
         <div class="grid-2" style="margin-bottom:16px">
           <div class="card">
@@ -2948,6 +3525,7 @@
         })()}
       </div>
 `;
+    if (mv) drawMoversCharts(mv, trend, sec);
   }
 
   /* ===================== 2. CALENDAR HEATMAP ===================== */
@@ -3153,8 +3731,9 @@
 
       <div class="grid-2" style="margin-bottom:15px">
         <div class="card"><div class="sec-h" style="margin-top:0"><h2>Best Trading Hours</h2></div><div class="chart-box sm"><canvas id="timeChart"></canvas></div></div>
-        <div class="card"><div class="sec-h" style="margin-top:0"><h2>Day of Week (Mon–Fri)</h2></div><div class="chart-box sm"><canvas id="dowChart"></canvas></div></div>
+        <div class="card"><div class="sec-h" style="margin-top:0"><h2>Lot Size vs Trade P&amp;L</h2><span class="tag">Sizing Leak Check</span></div><div class="chart-box sm"><canvas id="sizePnlChart"></canvas></div></div>
       </div>
+      <div class="card" style="margin-bottom:15px"><div class="sec-h" style="margin-top:0"><h2>Day of Week (Mon–Fri)</h2></div><div class="chart-box sm"><canvas id="dowChart"></canvas></div></div>
 
       <div class="grid-3">
         <div class="card"><div class="sec-h" style="margin-top:0"><h2>By Setup Grade</h2></div>${Object.keys(grades).map(k => { const g = calcStats(grades[k]); return `<div class="row-item"><div class="ri-m"><b>${esc(k)}</b><small>${g.n}t · ${Math.round(g.wr)}% WR</small></div><b class="tabular ${g.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(g.net, true)}</b></div>`; }).join('')}</div>
@@ -3216,6 +3795,7 @@
       })()}`;
     drawBarChart('timeChart', slots.map(x => x.label), slots.map(x => round2(x.net)));
     drawBarChart('dowChart', dows.map(x => x.name), dows.map(x => round2(x.net)));
+    drawSizePnlScatter(state.trades);
   }
 
   function drawBarChart(canvasId, labels, data) {
