@@ -83,6 +83,9 @@
 
   const HOL_AUTO_KEY = 'tk_nse_auto_try_v1';
   const MP_CACHE_KEY = 'tk_market_pulse_cache_v1';
+  const MV_CACHE_KEY = 'tk_index_movers_cache_v1';
+  function loadMvCache(idx) { try { var c = JSON.parse(localStorage.getItem(MV_CACHE_KEY) || '{}'); return c[idx || 'NIFTY'] || null; } catch (e) { return null; } }
+  function saveMvCache(idx, d) { try { var c = JSON.parse(localStorage.getItem(MV_CACHE_KEY) || '{}'); c[idx || 'NIFTY'] = d; localStorage.setItem(MV_CACHE_KEY, JSON.stringify(c)); } catch (e) {} }
   function loadMpCache(u) { try { var c = JSON.parse(localStorage.getItem(MP_CACHE_KEY) || '{}'); return c[u || 'NIFTY'] || null; } catch (e) { return null; } }
   function saveMpCache(u, d) { try { var c = JSON.parse(localStorage.getItem(MP_CACHE_KEY) || '{}'); c[u || 'NIFTY'] = d; localStorage.setItem(MP_CACHE_KEY, JSON.stringify(c)); } catch (e) {} }
   // Official NSE Equity Derivatives (F&O) weekday trading holidays (verified circulars)
@@ -148,6 +151,7 @@
     holYear: new Date().getFullYear(),
     holFetching: false,
     market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: false },
+    movers: { loading: false, data: null, err: '', index: 'NIFTY', filter: 'all', sort: 'pts', q: '', auto2m: false, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
     kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
@@ -590,7 +594,9 @@
     kotakFetchTrades() { return this.call('kotakFetchTrades', null, null, 30000); },
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
     kotakMarketPulse(underlying) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY' }, null, 30000); },
-    kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); }
+    kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
+    kotakIndexMovers(index) { return this.call('kotakIndexMovers', { index: index || 'NIFTY' }, null, 30000); },
+    kotakNewsCatalysts(query) { return this.call('kotakNewsCatalysts', { query: query || 'NIFTY' }, null, 20000); }
   };
 
   // FIX #1: Split state into chunked keys to eliminate Google Sheets' 50,000-char cell limit!
@@ -1898,6 +1904,7 @@
     const items = [
       { id: 'home', label: 'Overview', ico: 'fa-house', col: 'accent' },
       { id: 'market', label: 'Market Pulse', ico: 'fa-wave-square', col: 'amber', badge: 'PCR', hot: true },
+      { id: 'movers', label: 'Index Movers', ico: 'fa-scale-balanced', col: 'sky', badge: '50', hot: false },
       { id: 'calendar', label: 'P&L Calendar', ico: 'fa-calendar-days', col: 'win' },
       { id: 'analytics', label: 'CE/PE & Time Edge', ico: 'fa-chart-line', col: 'sky' },
       { id: 'import', label: 'Import Excel', ico: 'fa-file-excel', col: 'emerald' },
@@ -1914,11 +1921,11 @@
       </button>
       <div class="r-grp">
         <div class="r-lbl">Workspace</div>
-        ${items.slice(0, 5).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
+        ${items.slice(0, 6).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
       </div>
       <div class="r-grp">
         <div class="r-lbl">Growth &amp; Discipline</div>
-        ${items.slice(5).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
+        ${items.slice(6).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
       </div>
       <div class="r-rank" onclick="nav('rewards')">
         <div class="r-rank-top"><b><i class="fas ${xp.rank.ico} txt-amber"></i> ${esc(xp.rank.name)}</b><span>LV ${xp.rank.lv}</span></div>
@@ -1933,7 +1940,7 @@
   function syncBnav() {
     document.querySelectorAll('#bnav .bn[data-v]').forEach(b => {
       const v = b.getAttribute('data-v');
-      b.classList.toggle('active', v === ui.view || (v === 'more' && ['market', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
+      b.classList.toggle('active', v === ui.view || (v === 'more' && ['market', 'movers', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
     });
   }
   function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
@@ -1944,6 +1951,7 @@
     const root = document.getElementById('viewRoot');
     if (view === 'home') renderHome(root);
     else if (view === 'market') { if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY'); renderMarketPulse(root); }
+    else if (view === 'movers') { if (!ui.movers.data) ui.movers.data = loadMvCache(ui.movers.index || 'NIFTY'); renderIndexMovers(root); }
     else if (view === 'calendar') renderCalendar(root);
     else if (view === 'analytics') renderAnalytics(root);
     else if (view === 'import') renderImport(root);
@@ -2136,6 +2144,161 @@
     if (dp <= -0.05) return { label: 'Call Writing ↓', cls: 'loss' };
     return { label: 'Sideways / Flat', cls: 'amber' };
   }
+  /* ===================== SMART OPTION-BUYER BRAIN (CONTEXTUAL MARKET + PERSONAL HISTORY) ===================== */
+  function buildSmartMarketBrief(mp, hist) {
+    const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {}, tech = mp && mp.technicals, piv = mp && mp.pivots;
+    if (!mp || !oc) return null;
+    const cf = buildOptionsConfluence(mp, hist);
+    const notes = [];
+    const avoids = [];
+    const triggers = [];
+    const today = localDay();
+    const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
+    const first = hist && hist.length >= 2 ? hist[0] : null;
+    const d15 = prev ? round2(oc.pcrOi - prev.pcrOi) : null;
+    const dSpot15 = (prev && prev.spot) ? round2((spot.ltp || 0) - prev.spot) : null;
+    const dOpen = first ? round2(oc.pcrOi - first.pcrOi) : null;
+    const nearRes = oc.maxCeStrike && spot.ltp ? Math.round(oc.maxCeStrike - spot.ltp) : null;
+    const nearSup = oc.maxPeStrike && spot.ltp ? Math.round(spot.ltp - oc.maxPeStrike) : null;
+    const dayRange = (spot.high > spot.low) ? round2(spot.high - spot.low) : 0;
+    const rangePos = dayRange > 0 ? Math.round(((spot.ltp - spot.low) / dayRange) * 100) : 50;
+    const expStraddle = oc.atmStraddle ? Math.round(oc.atmStraddle) : 0;
+
+    // 1. Live Option Structure & Trap Reading (NOT just raw PCR!)
+    const mvCache = loadMvCache(mp.underlying || 'NIFTY');
+    const vf = mvCache && mvCache.volumeFlow && mvCache.volumeFlow.available ? mvCache.volumeFlow : null;
+    const fut = oc.metaFuture || null;
+    let headline = '';
+    let tone = 'amber';
+    if (d15 != null && dSpot15 != null && dSpot15 > 15 && d15 < -0.04) {
+      tone = 'loss';
+      headline = 'Trap Warning: Price Rising While Call Writers Are Dominating';
+      notes.push(`Spot climbed +${dSpot15} pts since ${prev.slot}, but PCR fell ${d15.toFixed(2)} — smart money is writing Calls into strength instead of supporting the move.`);
+      avoids.push('Do not chase breakout CEs blindly at highs. Wait for PCR to flatten/rise first.');
+    } else if (d15 != null && dSpot15 != null && dSpot15 < -15 && d15 > 0.04) {
+      tone = 'win';
+      headline = 'Absorption / Bounce Signal: Put Writers Stepping In On Dips';
+      notes.push(`Spot slipped ${dSpot15} pts since ${prev.slot}, yet PCR jumped +${d15.toFixed(2)} — Put writers are absorbing the dip.`);
+      avoids.push('Avoid panic-buying PEs right into support unless PCR breaks lower.');
+    } else if (cf.bias === 'CE') {
+      tone = 'win';
+      headline = `Bullish Alignment (${cf.bull} vs ${cf.bear}) — Look for CE Pullbacks`;
+      notes.push(`Price structure and option flow lean upward (PCR ${oc.pcrOi.toFixed(2)}${dOpen != null ? `, ${dOpen >= 0 ? '+' : ''}${dOpen.toFixed(2)} vs open` : ''}).`);
+      avoids.push('Avoid chasing green candles far from support/VWAP — enter on controlled dips.');
+    } else if (cf.bias === 'PE') {
+      tone = 'loss';
+      headline = `Bearish Alignment (${cf.bear} vs ${cf.bull}) — Look for PE Pullbacks`;
+      notes.push(`Call writers & downward momentum dominate (PCR ${oc.pcrOi.toFixed(2)}${dOpen != null ? `, ${dOpen >= 0 ? '+' : ''}${dOpen.toFixed(2)} vs open` : ''}).`);
+      avoids.push('Avoid bottom-picking CEs just because premiums look "cheap".');
+    } else {
+      tone = 'amber';
+      headline = 'Theta-Burn Chop Zone — Patience Beats Activity Here';
+      notes.push(`Signals are conflicted (Bull ${cf.bull} : Bear ${cf.bear}, PCR ${oc.pcrOi.toFixed(2)}). Option buyers lose fastest in range-bound pinning.`);
+      avoids.push('Skip rapid PE↔CE flipping. Sitting out preserves capital for clean trend legs.');
+    }
+
+    // 2. Wall Proximity & Max Pain Gravity
+    if (nearRes != null && nearRes >= -10 && nearRes <= 45) {
+      triggers.push(`<b>Resistance Wall (${oc.maxCeStrike}):</b> Only ${Math.max(0, nearRes)} pts above Spot. Watch for rejection (PE) or strong short-covering squeeze if NIFTY holds above ${oc.maxCeStrike} with falling CE OI.`);
+    } else if (nearSup != null && nearSup >= -10 && nearSup <= 45) {
+      triggers.push(`<b>Support Floor (${oc.maxPeStrike}):</b> Only ${Math.max(0, nearSup)} pts below Spot. Watch for bounce (CE) or sharp long-unwinding drop if ${oc.maxPeStrike} cracks.`);
+    } else {
+      triggers.push(`<b>Key Breakout Zones:</b> Bullish momentum expands above <b>${oc.maxCeStrike || (piv && piv.r1) || '—'}</b> · Bearish expands below <b>${oc.maxPeStrike || (piv && piv.s1) || '—'}</b>.`);
+    }
+    if (oc.maxPain && spot.ltp) {
+      const mpDiff = Math.round(spot.ltp - oc.maxPain);
+      if (Math.abs(mpDiff) <= 45) {
+        notes.push(`Spot is hugging <b>Max Pain (${oc.maxPain})</b> (${mpDiff >= 0 ? '+' : ''}${mpDiff} pts) — writers typically defend this pin zone, creating choppy fakeouts.`);
+      } else {
+        notes.push(`Spot is ${Math.abs(mpDiff)} pts ${mpDiff > 0 ? 'above' : 'below'} Max Pain (${oc.maxPain}). On expiry/afternoon sessions, pull-back risk toward ${oc.maxPain} rises if momentum stalls.`);
+      }
+    }
+    if (expStraddle > 0 && dayRange > 0) {
+      const used = Math.round((dayRange / expStraddle) * 100);
+      if (used >= 80) {
+        notes.push(`<b>Move Mostly Spent:</b> Today's range (${Math.round(dayRange)}p) already used <b>${used}%</b> of the ATM straddle (±${expStraddle}p). Late breakouts often reverse or lose IV.`);
+      } else {
+        notes.push(`<b>Range Room Left:</b> Day range (${Math.round(dayRange)}p) is ${used}% of the ATM straddle (±${expStraddle}p) — room exists if direction confirms.`);
+      }
+    }
+    if (rangePos >= 88) notes.push(`Spot is near <b>day highs (${rangePos}%)</b> — tight risk management matters if buying CEs here.`);
+    else if (rangePos <= 12) notes.push(`Spot is near <b>day lows (${rangePos}%)</b> — avoid chasing extended red candles.`);
+
+    // 2b. Equity Volume Pressure & Futures Buildup
+    if (vf) {
+      if (vf.signal === 'DISTRIBUTION') {
+        avoids.push(`<b>Selling Volume Trap (${mp.underlying}):</b> Equity turnover shows <b>${vf.sellPressurePct}% sell pressure</b> even though the index is up${vf.delta ? ` (fresh ${vf.delta.mins}m Δ: ${100 - vf.delta.buyPct}% sell)` : ''}. Avoid chasing CE breakouts!`);
+      } else if (vf.signal === 'ABSORPTION') {
+        notes.push(`<b>Dip Absorption Detected:</b> Despite red index price, weighted equity turnover shows <b>${vf.buyPressurePct}% buy pressure</b>${vf.delta ? ` (fresh ${vf.delta.mins}m Δ: ${vf.delta.buyPct}% buy)` : ''}.`);
+        avoids.push('Avoid panic-buying PEs while heavyweights are absorbing selling near highs.');
+      } else if (vf.signal === 'BUY_SIGNAL') {
+        notes.push(`<b>Index Buying Volume:</b> <b>${vf.buyPressurePct}%</b> weighted buy turnover (₹${vf.buyTurnoverCr.toFixed(0)} Cr buy vs ₹${vf.sellTurnoverCr.toFixed(0)} Cr sell) supports CE momentum.`);
+      } else if (vf.signal === 'SELL_SIGNAL') {
+        notes.push(`<b>Index Selling Volume:</b> <b>${vf.sellPressurePct}%</b> weighted sell turnover (₹${vf.sellTurnoverCr.toFixed(0)} Cr sell vs ₹${vf.buyTurnoverCr.toFixed(0)} Cr buy) supports PE momentum.`);
+      }
+    }
+    if (fut && fut.buildup && fut.buildup !== 'NEUTRAL') {
+      notes.push(`<b>Futures Flow (${fut.buildup}):</b> Fut ₹${fut.ltp.toLocaleString('en-IN')} (${fut.change >= 0 ? '+' : ''}${fut.change}), OI Δ ${fmtOI(fut.oiChg)}.`);
+    }
+    if (oc.maxCeVolStrike || oc.maxPeVolStrike) {
+      notes.push(`<b>Hot Option Volume Strikes:</b> CE ${oc.maxCeVolStrike || '—'} (${fmtOI(oc.maxCeVol || 0)}${oc.maxCeVolOiRatio ? `, ${oc.maxCeVolOiRatio}× OI` : ''}) · PE ${oc.maxPeVolStrike || '—'} (${fmtOI(oc.maxPeVol || 0)}${oc.maxPeVolOiRatio ? `, ${oc.maxPeVolOiRatio}× OI` : ''}).`);
+    }
+
+    // 3. Time-of-Day & Expiry Context (IST)
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const istMins = ist.getHours() * 60 + ist.getMinutes();
+    const curSlotStr = `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`;
+    const isExp = oc.expiryDt === today || isExpiryDay(today);
+    if (isExp && istMins >= 13 * 60 && istMins <= 15 * 60 + 30) {
+      avoids.push('<b>Expiry Afternoon Theta Crush:</b> Option premiums decay aggressively after 1:00 PM — keep holds short, no averaging down!');
+    } else if (istMins >= 9 * 60 + 15 && istMins < 9 * 60 + 30) {
+      avoids.push('<b>Opening 15m Volatility:</b> Spreads & spikes trap early entries — let the first 15m candle close first.');
+    }
+
+    // 4. Personalize With YOUR OWN TradeKeep History!
+    const slots = calcTimeSlots(state.trades).filter(s => s.n >= 2);
+    const curSlot = slots.find(s => {
+      const m = s.desc.match(/(\d{2}:\d{2})[–-](\d{2}:\d{2})/);
+      if (!m) return false;
+      const a = parseTimeMins(m[1]), b = parseTimeMins(m[2]);
+      return a != null && b != null && istMins >= a && istMins <= b;
+    });
+    if (curSlot) {
+      if (curSlot.net < 0 && curSlot.wr < 45) {
+        avoids.push(`<b>Your Personal History (${curSlot.label}):</b> You lost <b>${fmtINR(curSlot.net)}</b> (${Math.round(curSlot.wr)}% WR across ${curSlot.n} trades) in this exact window — be extra selective!`);
+      } else if (curSlot.net > 0 && curSlot.wr >= 55) {
+        notes.push(`<b>Your Edge Window (${curSlot.label}):</b> Historically strong for you (<b>${fmtINR(curSlot.net, true)}</b>, ${Math.round(curSlot.wr)}% WR).`);
+      }
+    }
+    const todayTrades = state.trades.filter(t => t.date === today);
+    const todayPnl = round2(todayTrades.reduce((s, t) => s + t.pnl, 0));
+    const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
+    const remRisk = round2(maxLoss + Math.min(0, todayPnl));
+    if (todayTrades.length) {
+      triggers.push(`<b>Your Risk Budget Today:</b> P&amp;L so far <b>${fmtINR(todayPnl, true)}</b> (${todayTrades.length} trade${todayTrades.length === 1 ? '' : 's'}) · Safe remaining risk cap: <b>${fmtINR(Math.max(0, remRisk))}</b>.`);
+    }
+    const plan = state.prePlans && state.prePlans[today];
+    if (plan) {
+      const pDir = inferPlanDirection(plan);
+      if (pDir && cf.bias !== 'WAIT' && ((pDir === 'BULLISH' && cf.bias === 'PE') || (pDir === 'BEARISH' && cf.bias === 'CE'))) {
+        avoids.push(`<b>Plan Conflict:</b> Your morning Game Plan was <b>${pDir}</b>, but live market flow now leans <b>${cf.bias}</b>. Pause and update your plan consciously before flipping sides!`);
+      }
+    }
+
+    // Check latest personal mistake/sizing habit
+    const sa = detectLossSizeAsymmetry(state.trades);
+    if (sa.danger) {
+      avoids.push(`<b>Sizing Reminder:</b> Your historical losers average <b>${sa.ratio}× bigger size</b> than winners. Trade fixed lots (max ${state.settings.defaultLotSize || 65} qty/lot discipline).`);
+    }
+
+    const bestMove = cf.bias === 'WAIT'
+      ? 'Stay flat / wait for a clean breakout beyond ORB or OI wall with matching ΔPCR.'
+      : `Look for a controlled <b>${cf.bias}</b> pullback entry (never chase) with pre-set SL. Prefer ${cf.picks[0] ? `${mp.underlying} ${cf.picks[0].strike} ${cf.bias}` : `ATM / 1-ITM ${cf.bias}`}.`;
+
+    return { headline, tone, timeLabel: curSlotStr, notes, avoids, triggers, bestMove };
+  }
+
   function buildOptionsConfluence(mp, hist) {
     const oc = mp && mp.optionChain, spot = (mp && mp.spot) || {}, tech = mp && mp.technicals, piv = mp && mp.pivots;
     const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
@@ -2168,6 +2331,21 @@
         add('15m ΔPCR Slope', `${d15 >= 0 ? '+' : ''}${d15.toFixed(2)}`, d15 >= 0.04 ? 'CE' : d15 <= -0.04 ? 'PE' : 'WAIT', d15 >= 0.04 ? 'Rising PCR (fresh puts)' : d15 <= -0.04 ? 'Falling PCR (fresh calls)' : 'Flat last 15m');
       }
       add('Net OI Flow (PE−CE Δ)', fmtOI(oc.netOiDiff), oc.netOiDiff > 100000 ? 'CE' : oc.netOiDiff < -100000 ? 'PE' : 'WAIT', oc.netOiDiff > 0 ? 'More put buildup today' : 'More call buildup today');
+      if (oc.atmPcrVol) {
+        add('ATM±3 Volume PCR', oc.atmPcrVol.toFixed(2), oc.atmPcrVol >= 1.2 ? 'CE' : oc.atmPcrVol <= 0.8 ? 'PE' : 'WAIT', `ATM±3 PE ${fmtOI(oc.atmPeVol || 0)} vs CE ${fmtOI(oc.atmCeVol || 0)}`);
+      }
+      if (oc.metaFuture && oc.metaFuture.buildup && oc.metaFuture.buildup !== 'NEUTRAL') {
+        const fb = oc.metaFuture.buildup;
+        const fv = (fb === 'LONG BUILDUP' || fb === 'SHORT COVERING') ? 'CE' : 'PE';
+        add('Futures Buildup', fb, fv, `OI Δ ${fmtOI(oc.metaFuture.oiChg)} · ${oc.metaFuture.change >= 0 ? '+' : ''}${oc.metaFuture.change}p`);
+      }
+    }
+    const mvCache = loadMvCache((mp && mp.underlying) || 'NIFTY');
+    if (mvCache && mvCache.volumeFlow && mvCache.volumeFlow.available) {
+      const vf = mvCache.volumeFlow;
+      const vv = (vf.signal === 'BUY_SIGNAL' || vf.signal === 'ABSORPTION') ? 'CE' : (vf.signal === 'SELL_SIGNAL' || vf.signal === 'DISTRIBUTION') ? 'PE' : 'WAIT';
+      const vNote = vf.delta ? `Fresh ${vf.delta.mins}m Δ: ${vf.delta.buyPct}% buy` : `₹${vf.buyTurnoverCr.toFixed(0)}Cr buy / ₹${vf.sellTurnoverCr.toFixed(0)}Cr sell`;
+      add(`${mp.underlying} Vol Pressure`, `${vf.buyPressurePct}% Buy`, vv, vf.signal === 'DISTRIBUTION' ? 'Trap: selling into strength!' : vf.signal === 'ABSORPTION' ? 'Dip buyers absorbing!' : vNote);
     }
     if (piv && piv.p && spot.ltp) {
       const d = round2(spot.ltp - piv.p);
@@ -2352,10 +2530,38 @@
           </div>
         </div>
 
+        ${(function () {
+          const br = buildSmartMarketBrief(mp, hist);
+          if (!br) return '';
+          return `<div class="ai-brief ${br.tone}">
+            <div class="pm-head" style="margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="ico sm ${br.tone === 'win' ? 'win' : br.tone === 'loss' ? 'loss' : 'amber'}"><i class="fas fa-brain"></i></span>
+                <b style="font-size:.9rem">Smart Desk Briefing</b>
+                <span class="tag accent">Market + Your History</span>
+              </div>
+              <span class="txt-dim" style="font-size:.7rem">${esc(br.timeLabel)} IST</span>
+            </div>
+            <div class="ai-headline ${br.tone === 'win' ? 'txt-win' : br.tone === 'loss' ? 'txt-loss' : 'txt-amber'}">${esc(br.headline)}</div>
+            <div class="ai-best"><span>BEST MOVE RIGHT NOW:</span> ${br.bestMove}</div>
+            <div class="ai-cols">
+              <div>
+                <div class="ai-sub"><i class="fas fa-eye txt-sky"></i> What’s Actually Happening</div>
+                <ul>${br.notes.map(x => `<li>${x}</li>`).join('')}</ul>
+              </div>
+              <div>
+                <div class="ai-sub"><i class="fas fa-shield-halved txt-loss"></i> What to Avoid / Risks</div>
+                <ul>${br.avoids.map(x => `<li>${x}</li>`).join('')}</ul>
+              </div>
+            </div>
+            ${br.triggers.length ? `<div class="ai-trig">${br.triggers.map(x => `<div><i class="fas fa-crosshairs txt-amber"></i> ${x}</div>`).join('')}</div>` : ''}
+          </div>`;
+        })()}
+
         <div class="prop-kpis" style="margin-bottom:16px">
           <div class="prop-tile"><span>${esc(mp.underlying)} Spot</span><b class="tabular">${spot.ltp ? spot.ltp.toLocaleString('en-IN') : '—'}</b><small class="${spot.changePct >= 0 ? 'txt-win' : 'txt-loss'}">${spot.changePct >= 0 ? '+' : ''}${spot.changePct}% · H:${spot.high || '—'} L:${spot.low || '—'}</small></div>
           <div class="prop-tile"><span>PCR (OI) · ${esc(mp.slot)}</span><b class="tabular ${oc && oc.pcrOi >= 1.1 ? 'txt-win' : oc && oc.pcrOi <= 0.85 ? 'txt-loss' : 'txt-amber'}">${oc ? oc.pcrOi.toFixed(2) : '—'}</b><small>${d15 != null ? `<b class="${d15 >= 0 ? 'txt-win' : 'txt-loss'}">${d15 >= 0 ? '+' : ''}${d15.toFixed(2)}</b> vs 15m` : '1st slot'}${dOpen != null ? ` · ${dOpen >= 0 ? '+' : ''}${dOpen.toFixed(2)} vs open` : ''}</small></div>
-          <div class="prop-tile"><span>PCR (Volume)</span><b class="tabular">${oc ? oc.pcrVol.toFixed(2) : '—'}</b><small>Intraday activity bias</small></div>
+          <div class="prop-tile"><span>PCR (Volume)</span><b class="tabular ${oc && (oc.atmPcrVol || oc.pcrVol) >= 1.2 ? 'txt-win' : oc && (oc.atmPcrVol || oc.pcrVol) <= 0.8 ? 'txt-loss' : ''}">${oc ? (oc.atmPcrVol ? oc.atmPcrVol.toFixed(2) : oc.pcrVol.toFixed(2)) : '—'}</b><small>${oc && oc.atmPcrVol ? `ATM±3 · All ${oc.pcrVol.toFixed(2)}` : 'Intraday activity bias'}${oc && oc.metaFuture && oc.metaFuture.buildup && oc.metaFuture.buildup !== 'NEUTRAL' ? ` · <b>${esc(oc.metaFuture.buildup)}</b>` : ''}</small></div>
           <div class="prop-tile"><span>Net OI Flow (PE−CE Δ)</span><b class="tabular ${oc && oc.netOiDiff >= 0 ? 'txt-win' : 'txt-loss'}">${oc ? fmtOI(oc.netOiDiff) : '—'}</b><small>CEΔ ${oc ? fmtOI(oc.ceOiChg) : '—'} · PEΔ ${oc ? fmtOI(oc.peOiChg) : '—'}</small></div>
           <div class="prop-tile"><span>Support / Resistance</span><b class="tabular" style="font-size:1rem">${oc ? `${oc.maxPeStrike} / ${oc.maxCeStrike}` : '—'}</b><small>Fresh walls: PE+${oc ? oc.maxPeChgStrike : '—'} · CE+${oc ? oc.maxCeChgStrike : '—'}</small></div>
           <div class="prop-tile"><span>ATM Straddle / Max Pain</span><b class="tabular txt-amber">${oc ? '±' + Math.round(oc.atmStraddle) + 'p' : '—'}</b><small>Max Pain: ${oc ? oc.maxPain : '—'} · ATM ${oc ? oc.atmStrike : '—'}</small></div>
@@ -2428,19 +2634,25 @@
       </div>
 
       <div class="card" style="margin-bottom:16px">
-        <div class="sec-h" style="margin-top:0"><h2>15-Minute PCR History Log</h2><span class="txt-dim" style="font-size:.72rem">Compares every 15m slot vs previous PCR</span></div>
+        <div class="sec-h" style="margin-top:0"><h2>15-Minute PCR &amp; Volume Log</h2><span class="txt-dim" style="font-size:.72rem">Compares every 15m slot vs previous PCR &amp; option volume</span></div>
         ${hist.length ? `<div class="tbl-wrap"><table class="tbl">
-          <thead><tr><th>Time</th><th style="text-align:right">Spot</th><th style="text-align:right">PCR (OI)</th><th style="text-align:right">Δ PCR (15m)</th><th style="text-align:right">PCR (Vol)</th><th style="text-align:right">Net OI Flow</th><th>Signal</th></tr></thead>
+          <thead><tr><th>Time</th><th style="text-align:right">Spot</th><th style="text-align:right">PCR (OI)</th><th style="text-align:right">Δ PCR (15m)</th><th style="text-align:right">PCR (Vol)</th><th style="text-align:right">Δ CE / PE Vol</th><th style="text-align:right">Net OI Flow</th><th>Signal</th></tr></thead>
           <tbody>${hist.slice().reverse().map((h, i, arr) => {
             const p = arr[i + 1] || null;
             const d = p ? round2(h.pcrOi - p.pcrOi) : null;
             const mv = classifyPcrMove(h, p);
+            const dCeV = (p && h.ceVol && p.ceVol && h.ceVol >= p.ceVol) ? (h.ceVol - p.ceVol) : null;
+            const dPeV = (p && h.peVol && p.peVol && h.peVol >= p.peVol) ? (h.peVol - p.peVol) : null;
+            const vHtml = (dCeV != null || dPeV != null)
+              ? `<span class="${(dPeV || 0) > (dCeV || 0) * 1.12 ? 'txt-win' : (dCeV || 0) > (dPeV || 0) * 1.12 ? 'txt-loss' : 'txt-dim'}">P:${fmtOI(dPeV || 0)} · C:${fmtOI(dCeV || 0)}</span>`
+              : `<span class="txt-dim">—</span>`;
             return `<tr>
               <td class="tabular"><b>${esc(h.slot)}</b></td>
               <td style="text-align:right" class="tabular">${h.spot ? h.spot.toLocaleString('en-IN') : '—'}</td>
               <td style="text-align:right;font-weight:800" class="tabular">${Number(h.pcrOi).toFixed(2)}</td>
               <td style="text-align:right;font-weight:700" class="tabular ${d == null ? 'txt-dim' : d > 0 ? 'txt-win' : d < 0 ? 'txt-loss' : ''}">${d == null ? '—' : (d >= 0 ? '+' : '') + d.toFixed(2)}</td>
-              <td style="text-align:right" class="tabular txt-dim">${Number(h.pcrVol || 0).toFixed(2)}</td>
+              <td style="text-align:right" class="tabular txt-dim">${Number(h.atmPcrVol || h.pcrVol || 0).toFixed(2)}</td>
+              <td style="text-align:right;font-size:.71rem" class="tabular">${vHtml}</td>
               <td style="text-align:right" class="tabular ${h.netOiDiff >= 0 ? 'txt-win' : 'txt-loss'}">${fmtOI(h.netOiDiff)}</td>
               <td><span class="tag ${mv.cls}">${esc(mv.label)}</span></td>
             </tr>`;
@@ -2472,6 +2684,258 @@
         })()}
       </div>` : ''}`;
     if (hist.length) drawPcrChart(hist);
+  }
+
+  /* ===================== INDEX MOVERS: NIFTY 50 & BANKNIFTY PULLERS / DRAGGERS ===================== */
+  async function fetchIndexMovers(silent) {
+    if (!isCloudConfigured() || !TK_API.token) {
+      if (!silent) toast('Connect Cloud Sync first (uses app-script.gs v15).', 'loss');
+      return false;
+    }
+    if (ui.movers.loading) return false;
+    ui.movers.loading = true; ui.movers.err = '';
+    if (!silent && ui.view === 'movers') renderIndexMovers(document.getElementById('viewRoot'));
+    try {
+      const idx = ui.movers.index || 'NIFTY';
+      const res = await TK_API.kotakIndexMovers(idx);
+      if (!res || !res.success) {
+        ui.movers.err = (res && res.error) || 'Could not fetch Index Movers (deploy app-script.gs v15).';
+        if (!silent) toast(ui.movers.err, 'loss');
+        return false;
+      }
+      ui.movers.data = res;
+      saveMvCache(idx, res);
+      if (!silent) toast(`${idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50'} movers updated!`, 'win');
+      return true;
+    } catch (e) {
+      ui.movers.err = e.message || 'Index Movers fetch failed';
+      if (!silent) toast(ui.movers.err, 'loss');
+      return false;
+    } finally {
+      ui.movers.loading = false;
+      if (ui.view === 'movers') renderIndexMovers(document.getElementById('viewRoot'));
+    }
+  }
+
+  async function fetchNewsCatalysts(queryArg) {
+    const q = String(queryArg || ui.movers.newsQuery || ui.movers.index || 'NIFTY').trim().toUpperCase();
+    ui.movers.newsQuery = q;
+    if (!isCloudConfigured() || !TK_API.token) {
+      toast('Connect Cloud Sync first (uses app-script.gs v16).', 'loss');
+      return false;
+    }
+    ui.movers.newsLoading = true; ui.movers.newsErr = '';
+    if (ui.view === 'movers') renderIndexMovers(document.getElementById('viewRoot'));
+    try {
+      const res = await TK_API.kotakNewsCatalysts(q);
+      if (!res || !res.success) {
+        ui.movers.newsErr = (res && res.error) || 'Could not load news (deploy app-script.gs v16).';
+        return false;
+      }
+      ui.movers.newsData = res;
+      return true;
+    } catch (e) {
+      ui.movers.newsErr = e.message || 'News fetch failed';
+      return false;
+    } finally {
+      ui.movers.newsLoading = false;
+      if (ui.view === 'movers') renderIndexMovers(document.getElementById('viewRoot'));
+    }
+  }
+
+  async function openStockNewsModal(symbol) {
+    const sym = String(symbol || 'NIFTY').toUpperCase();
+    openModal(`<div class="modal-head"><h2><i class="fas fa-newspaper txt-amber"></i> ${esc(sym)} — News &amp; Results Catalysts</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div><div class="empty" style="padding:26px"><i class="fas fa-spinner fa-spin txt-amber"></i><p>Scanning latest headlines &amp; earnings for <b>${esc(sym)}</b>…</p></div>`);
+    if (!isCloudConfigured() || !TK_API.token) {
+      openModal(`<div class="modal-head"><h2><i class="fas fa-newspaper txt-amber"></i> ${esc(sym)} News</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div><p class="txt-dim">Connect Cloud Sync (with <code>app-script.gs</code> v16) to load live news &amp; results.</p>`);
+      return;
+    }
+    try {
+      const res = await TK_API.kotakNewsCatalysts(sym);
+      if (!res || !res.success) throw new Error((res && res.error) || 'Failed (deploy app-script.gs v16)');
+      openModal(`<div class="modal-head"><div><h2><i class="fas fa-newspaper txt-amber"></i> ${esc(sym)} — Live Catalysts</h2><div class="txt-dim" style="font-size:.73rem">${res.counts.total} headline(s) · Tone: <b class="${res.tone === 'BULLISH' ? 'txt-win' : res.tone === 'BEARISH' ? 'txt-loss' : 'txt-amber'}">${res.tone}</b> · Results hits: <b>${res.counts.results}</b></div></div><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+        <div class="hol-list" style="max-height:58vh">${res.items.length ? res.items.map(it => `<a class="news-item ${it.bias.toLowerCase()}" href="${esc(it.link)}" target="_blank" rel="noopener">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+            <span class="tag ${it.bias === 'BULLISH' ? 'win' : it.bias === 'BEARISH' ? 'loss' : ''}" style="font-size:.56rem">${esc(it.bias)}</span>
+            <span class="tag amber" style="font-size:.56rem">${esc(it.category)}</span>
+            ${it.source ? `<small class="txt-dim">${esc(it.source)}</small>` : ''}
+          </div>
+          <b>${esc(it.title)}</b>
+        </a>`).join('') : '<div class="empty" style="padding:20px"><p>No major headlines in the last 3 days.</p></div>'}</div>
+        <div class="modal-foot"><button type="button" class="btn prim" onclick="TK.closeModal()">Close</button></div>`);
+    } catch (e) {
+      openModal(`<div class="modal-head"><h2><i class="fas fa-newspaper txt-loss"></i> ${esc(sym)} News Error</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div><p class="txt-dim">${esc(e.message || e)}</p><div class="modal-foot"><button type="button" class="btn prim" onclick="TK.closeModal()">Close</button></div>`);
+    }
+  }
+
+  function volSigBadge(sig) {
+    if (sig === 'BUY VOL') return '<span class="tag win" style="font-size:.55rem">BUY VOL</span>';
+    if (sig === 'SELL VOL') return '<span class="tag loss" style="font-size:.55rem">SELL VOL</span>';
+    if (sig === 'ABSORB') return '<span class="tag win" style="font-size:.55rem" title="Red day, yet trading near highs on turnover — dip buying!">ABSORB ↑</span>';
+    if (sig === 'REJECT') return '<span class="tag loss" style="font-size:.55rem" title="Green day, yet pushed down near lows on turnover — selling!">REJECT ↓</span>';
+    return '<span class="tag" style="font-size:.55rem">FLAT</span>';
+  }
+
+  function renderIndexMovers(root) {
+    const idx = ui.movers.index || 'NIFTY';
+    if (!ui.movers.data) ui.movers.data = loadMvCache(idx);
+    const mv = ui.movers.data;
+    const label = idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50';
+    const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+
+    let rows = (mv && Array.isArray(mv.stocks)) ? mv.stocks.slice() : [];
+    const q = (ui.movers.q || '').trim().toLowerCase();
+    if (ui.movers.filter === 'pull') rows = rows.filter(r => r.pts > 0);
+    else if (ui.movers.filter === 'drag') rows = rows.filter(r => r.pts < 0);
+    else if (ui.movers.filter === 'top10') rows = rows.slice().sort((a, b) => b.weight - a.weight).slice(0, 10);
+    else if (ui.movers.filter === 'buyvol') rows = rows.filter(r => r.volSignal === 'BUY VOL' || r.volSignal === 'ABSORB');
+    else if (ui.movers.filter === 'sellvol') rows = rows.filter(r => r.volSignal === 'SELL VOL' || r.volSignal === 'REJECT');
+    else if (ui.movers.filter === 'trap') rows = rows.filter(r => r.volSignal === 'ABSORB' || r.volSignal === 'REJECT');
+    else if (ui.movers.filter === 'highvol') rows = rows.slice().sort((a, b) => (b.turnoverCr || 0) - (a.turnoverCr || 0)).slice(0, 10);
+    if (q) rows = rows.filter(r => r.symbol.toLowerCase().includes(q));
+    if (ui.movers.sort === 'pct') rows.sort((a, b) => b.pChange - a.pChange);
+    else if (ui.movers.sort === 'wt') rows.sort((a, b) => b.weight - a.weight);
+    else if (ui.movers.sort === 'vol') rows.sort((a, b) => (b.turnoverCr || 0) - (a.turnoverCr || 0));
+    else rows.sort((a, b) => b.pts - a.pts);
+
+    const maxAbsPts = mv ? Math.max(1, ...(mv.stocks || []).map(x => Math.abs(x.pts || 0))) : 1;
+    const pullPct = (mv && (Math.abs(mv.totals.pullPts) + Math.abs(mv.totals.dragPts)) > 0)
+      ? Math.round((Math.abs(mv.totals.pullPts) / (Math.abs(mv.totals.pullPts) + Math.abs(mv.totals.dragPts))) * 100)
+      : 50;
+
+    root.innerHTML = `
+      <div class="ph">
+        <div>
+          <h1>${label} Pullers &amp; Draggers</h1>
+          <p>See exact point contribution of every stock pulling or dragging the index — spot clean <b>CE/PE momentum</b> vs <b>heavyweight tug-of-war chop</b>.${mv && mv.fetchedAt ? ` · <span class="txt-amber">Updated ${new Date(mv.fetchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}</p>
+        </div>
+        <div class="ph-actions">
+          <div class="chips">
+            <button type="button" class="chip ${idx === 'NIFTY' ? 'active' : ''}" onclick="TK.setMoversIndex('NIFTY')">NIFTY 50</button>
+            <button type="button" class="chip ${idx === 'BANKNIFTY' ? 'active' : ''}" onclick="TK.setMoversIndex('BANKNIFTY')">BANKNIFTY</button>
+          </div>
+          <label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" ${ui.movers.auto2m ? 'checked' : ''} onchange="TK.toggleMoversAuto(this.checked)"><span>Auto 2m</span></label>
+          <button type="button" class="btn prim" onclick="TK.fetchIndexMovers(false)" ${ui.movers.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.movers.loading ? 'fa-spin' : ''}"></i> ${ui.movers.loading ? 'Fetching…' : 'Fetch Live Movers'}</button>
+        </div>
+      </div>
+
+      ${ui.movers.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Movers Error</b><span>${esc(ui.movers.err)}</span></div></div>` : ''}
+      ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load every stock's live weight, % move &amp; exact index point contribution.<br><span class="txt-dim" style="font-size:.73rem">Uses NSE live constituents (exact free-float weights) with Kotak Neo heavyweights fallback. Needs <b>app-script.gs v15</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
+        <div class="sig-item ${mv.verdict.cls === 'win' ? 'ok' : mv.verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
+          <i class="fas ${mv.verdict.cls === 'win' ? 'fa-arrow-trend-up' : mv.verdict.cls === 'loss' ? 'fa-arrow-trend-down' : 'fa-scale-balanced'}"></i>
+          <div><b>${esc(mv.verdict.label)}</b><span>${esc(mv.verdict.desc)} · Source: <b>${esc(mv.source)}</b>${mv.approxNote ? ' · ' + esc(mv.approxNote) : ''}</span></div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:12px;margin-bottom:10px">
+            <div><span class="txt-dim" style="font-size:.7rem;text-transform:uppercase;font-weight:700">${label} Spot</span><div class="hero-pnl tabular" style="font-size:1.8rem">${mv.spot.ltp.toLocaleString('en-IN')} <span class="${mv.spot.pChange >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1rem">${mv.spot.change >= 0 ? '+' : ''}${mv.spot.change} (${mv.spot.pChange >= 0 ? '+' : ''}${mv.spot.pChange}%)</span></div></div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:.82rem">
+              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Pullers (${mv.totals.adv})</span><b class="txt-win tabular">+${mv.totals.pullPts.toFixed(1)} pts</b></div>
+              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Draggers (${mv.totals.dec})</span><b class="txt-loss tabular">${mv.totals.dragPts.toFixed(1)} pts</b></div>
+              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Net Contribution</span><b class="${mv.totals.netPts >= 0 ? 'txt-win' : 'txt-loss'} tabular">${mv.totals.netPts >= 0 ? '+' : ''}${mv.totals.netPts.toFixed(1)} pts</b></div>
+              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Dominance</span><b class="tabular txt-amber">${mv.totals.dominancePct}%</b></div>
+            </div>
+          </div>
+          <div class="mv-bar"><i class="pull" style="width:${pullPct}%"></i><i class="drag" style="width:${100 - pullPct}%"></i></div>
+          <div style="display:flex;justify-content:space-between;font-size:.68rem;margin-top:5px" class="txt-dim"><span>Advancing: <b class="txt-win">${mv.totals.adv}</b> (${pullPct}% force)</span><span>Flat: ${mv.totals.unch}</span><span>Declining: <b class="txt-loss">${mv.totals.dec}</b> (${100 - pullPct}% force)</span></div>
+        </div>
+
+        ${vf ? `<div class="card vol-card ${vf.cls}" style="margin-bottom:16px">
+          <div class="sec-h" style="margin-top:0;margin-bottom:10px">
+            <h2><i class="fas fa-chart-column ${vf.cls === 'win' ? 'txt-win' : vf.cls === 'loss' ? 'txt-loss' : 'txt-amber'}"></i> Buying vs Selling Volume Flow</h2>
+            <span class="tag ${vf.cls}">${esc(vf.label)}</span>
+          </div>
+          <p style="font-size:.79rem;margin:0 0 12px;line-height:1.4">${esc(vf.desc)}</p>
+          <div class="vf-kpis">
+            <div class="vf-tile"><span>Est. Buy Turnover</span><b class="tabular txt-win">₹${vf.buyTurnoverCr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr</b><small>Up-stock share: ${vf.upTurnPct}%</small></div>
+            <div class="vf-tile"><span>Est. Sell Turnover</span><b class="tabular txt-loss">₹${vf.sellTurnoverCr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr</b><small>Total: ₹${vf.totalTurnoverCr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr</small></div>
+            <div class="vf-tile"><span>Weighted Pressure</span><b class="tabular ${vf.buyPressurePct >= 58 ? 'txt-win' : vf.buyPressurePct <= 42 ? 'txt-loss' : 'txt-amber'}">${vf.buyPressurePct}% Buy</b><small>${vf.absorbCount} absorbing · ${vf.rejectCount} rejecting</small></div>
+            ${vf.delta ? `<div class="vf-tile"><span>Fresh Δ (${vf.delta.mins}m)</span><b class="tabular ${vf.delta.buyPct >= 60 ? 'txt-win' : vf.delta.buyPct <= 40 ? 'txt-loss' : 'txt-amber'}">${vf.delta.buyPct}% Buy</b><small>₹${vf.delta.buyCr.toFixed(0)}Cr↑ / ₹${vf.delta.sellCr.toFixed(0)}Cr↓ (${vf.delta.spotChg >= 0 ? '+' : ''}${vf.delta.spotChg}p)</small></div>`
+              : vf.hasDepth ? `<div class="vf-tile"><span>Orderbook Depth</span><b class="tabular ${vf.depthRatio >= 1.15 ? 'txt-win' : vf.depthRatio <= 0.85 ? 'txt-loss' : ''}">${vf.depthRatio ? vf.depthRatio.toFixed(2) + '×' : '—'}</b><small>Bid ${fmtOI(vf.bidQty)} / Ask ${fmtOI(vf.askQty)}</small></div>`
+              : `<div class="vf-tile"><span>Fresh Δ Volume</span><b class="tabular txt-dim">Waiting…</b><small>Fetch again in 1–2 min (or enable Auto 2m)</small></div>`}
+          </div>
+          <div class="mv-bar" style="height:13px;margin:11px 0 5px"><i class="pull" style="width:${vf.buyPressurePct}%"></i><i class="drag" style="width:${vf.sellPressurePct}%"></i></div>
+          <div style="display:flex;justify-content:space-between;font-size:.68rem;margin-bottom:11px" class="txt-dim"><span>Buy Volume Pressure: <b class="txt-win">${vf.buyPressurePct}%</b></span><span>Sell Volume Pressure: <b class="txt-loss">${vf.sellPressurePct}%</b></span></div>
+          ${vf.topVolume && vf.topVolume.length ? `<div class="vf-top-wrap">
+            <span class="txt-dim" style="font-size:.66rem;font-weight:700;text-transform:uppercase">Highest Turnover Now:</span>
+            <div class="vf-top-list">${vf.topVolume.slice(0, 5).map(tv => `<button type="button" class="vf-pill" title="Click for ${esc(tv.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(tv.symbol)}')"><b>${esc(tv.symbol)}</b><span class="tabular txt-dim">₹${Number(tv.turnoverCr || 0).toFixed(0)}Cr</span>${volSigBadge(tv.volSignal)}</button>`).join('')}</div>
+          </div>` : ''}
+          <div class="txt-dim" style="font-size:.66rem;margin-top:9px">Model note: NSE/Kotak equity APIs provide aggregate turnover, candle high/low (CLV) &amp; snapshot Δ volume (not tick-by-tick buy/sell tags). Rule-based analysis, not SEBI investment advice.</div>
+        </div>` : `<div class="ins-item" style="margin-bottom:16px"><span class="ico sm sky"><i class="fas fa-chart-column"></i></span><div><b>Buying / Selling Volume Flow Ready</b><span>Click <b>Fetch Live Movers</b> after deploying <b>app-script.gs v17</b> to load live turnover, buy/sell pressure, absorption/rejection signals &amp; fresh Δ volume.</span></div></div>`}
+
+        <div class="sec-h" style="margin-top:4px"><h2>Top 5 Heavyweights <span class="sub">Watch these first before buying CE/PE</span></h2></div>
+        <div class="mv-hw-grid">${mv.heavyweights.map(h => `<div class="mv-hw ${h.pts >= 0 ? 'up' : 'dn'}" style="cursor:pointer" title="Click for live ${esc(h.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(h.symbol)}')"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(h.symbol)}</b><span class="tag" style="font-size:.58rem">${h.weight.toFixed(1)}% wt</span></div><div class="tabular ${h.pts >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.18rem;font-weight:800;margin:4px 0">${h.pts >= 0 ? '+' : ''}${h.pts.toFixed(1)} pts</div><div class="txt-dim tabular" style="font-size:.71rem">₹${h.ltp.toLocaleString('en-IN')} · <b class="${h.pChange >= 0 ? 'txt-win' : 'txt-loss'}">${h.pChange >= 0 ? '+' : ''}${h.pChange.toFixed(2)}%</b></div></div>`).join('')}</div>
+
+        <div class="grid-2" style="margin-bottom:16px">
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-arrow-trend-up txt-win"></i> Top Pullers</h2><b class="txt-win tabular">+${mv.totals.pullPts.toFixed(1)} pts</b></div>
+            ${mv.topPullers.length ? mv.topPullers.slice(0, 8).map(r => `<div class="mv-row" style="cursor:pointer" title="Click for ${esc(r.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(r.symbol)}')"><b>${esc(r.symbol)} <small class="txt-dim">${r.weight.toFixed(1)}%</small></b><div class="mv-mini"><i class="up" style="width:${Math.round((Math.abs(r.pts) / maxAbsPts) * 100)}%"></i></div><span class="tabular txt-dim">${r.pChange >= 0 ? '+' : ''}${r.pChange.toFixed(2)}%</span><b class="tabular txt-win">+${r.pts.toFixed(1)}</b></div>`).join('') : '<p class="txt-dim" style="font-size:.76rem">No stocks pulling up.</p>'}
+          </div>
+          <div class="card">
+            <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-arrow-trend-down txt-loss"></i> Top Draggers</h2><b class="txt-loss tabular">${mv.totals.dragPts.toFixed(1)} pts</b></div>
+            ${mv.topDraggers.length ? mv.topDraggers.slice(0, 8).map(r => `<div class="mv-row" style="cursor:pointer" title="Click for ${esc(r.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(r.symbol)}')"><b>${esc(r.symbol)} <small class="txt-dim">${r.weight.toFixed(1)}%</small></b><div class="mv-mini"><i class="dn" style="width:${Math.round((Math.abs(r.pts) / maxAbsPts) * 100)}%"></i></div><span class="tabular txt-dim">${r.pChange.toFixed(2)}%</span><b class="tabular txt-loss">${r.pts.toFixed(1)}</b></div>`).join('') : '<p class="txt-dim" style="font-size:.76rem">No stocks dragging down.</p>'}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-h" style="margin-top:0">
+            <h2>All ${mv.stocks.length} Constituents (${rows.length} shown)</h2>
+            <div class="chips">${[['all', 'All'], ['pull', 'Pullers'], ['drag', 'Draggers'], ['buyvol', 'Buy Vol'], ['sellvol', 'Sell Vol'], ['trap', 'Absorb/Reject'], ['highvol', 'High Vol'], ['top10', 'Top 10 Wt']].map(f => `<button type="button" class="chip ${ui.movers.filter === f[0] ? 'active' : ''}" onclick="TK.setMoversFilter('${f[0]}')">${f[1]}</button>`).join('')}</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+            <div class="chips">${[['pts', 'Sort: Points'], ['vol', 'Sort: Volume'], ['pct', 'Sort: % Chg'], ['wt', 'Sort: Weight']].map(s => `<button type="button" class="chip ${ui.movers.sort === s[0] ? 'active' : ''}" onclick="TK.setMoversSort('${s[0]}')">${s[1]}</button>`).join('')}</div>
+            <input type="search" value="${esc(ui.movers.q)}" placeholder="Search stock…" oninput="TK.setMoversQ(this.value)" style="margin-left:auto;min-width:170px;padding:6px 12px;border-radius:999px;border:1px solid var(--line-s);background:var(--surface-2);font-size:.78rem;outline:none">
+          </div>
+          <div class="tbl-wrap"><table class="tbl">
+            <thead><tr><th>Stock</th><th style="text-align:right">Weight</th><th style="text-align:right">LTP</th><th style="text-align:right">Day %</th><th style="text-align:right">Turnover</th><th>Vol Signal</th><th style="text-align:right">Pts Impact</th></tr></thead>
+            <tbody>${rows.map(r => `<tr>
+              <td><button type="button" class="sec-link" style="font-weight:700;color:var(--text)" title="Check ${esc(r.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(r.symbol)}')">${esc(r.symbol)} <i class="fas fa-newspaper txt-amber" style="font-size:.66rem;opacity:.75"></i></button></td>
+              <td style="text-align:right" class="tabular txt-dim">${r.weight.toFixed(2)}%</td>
+              <td style="text-align:right" class="tabular">₹${r.ltp.toLocaleString('en-IN')}</td>
+              <td style="text-align:right" class="tabular ${r.pChange >= 0 ? 'txt-win' : 'txt-loss'}">${r.pChange >= 0 ? '+' : ''}${r.pChange.toFixed(2)}%</td>
+              <td style="text-align:right" class="tabular txt-dim">${r.turnoverCr ? '₹' + r.turnoverCr.toFixed(0) + 'Cr' : '—'}</td>
+              <td>${r.volSignal ? volSigBadge(r.volSignal) : '<span class="txt-dim" style="font-size:.68rem">—</span>'}</td>
+              <td style="text-align:right;font-weight:800" class="tabular ${r.pts >= 0 ? 'txt-win' : 'txt-loss'}">${r.pts >= 0 ? '+' : ''}${r.pts.toFixed(2)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+      `}
+
+      <div class="card" style="margin-top:16px">
+        ${(function () {
+          const nd = ui.movers.newsData;
+          const nf = ui.movers.newsFilter || 'all';
+          let items = (nd && Array.isArray(nd.items)) ? nd.items.slice() : [];
+          if (nf === 'RESULTS') items = items.filter(x => x.category === 'RESULTS');
+          else if (nf === 'MACRO') items = items.filter(x => x.category === 'MACRO');
+          else if (nf === 'BULLISH') items = items.filter(x => x.bias === 'BULLISH');
+          else if (nf === 'BEARISH') items = items.filter(x => x.bias === 'BEARISH');
+          return `
+            <div class="sec-h" style="margin-top:0">
+              <h2><i class="fas fa-newspaper txt-amber"></i> News, Results &amp; Catalysts <span class="sub">Why stocks &amp; ${label} are moving</span></h2>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                ${nd ? `<span class="tag ${nd.tone === 'BULLISH' ? 'win' : nd.tone === 'BEARISH' ? 'loss' : 'amber'}">${esc(nd.query)} Tone: ${nd.tone}</span>` : ''}
+                <button type="button" class="btn sm prim" onclick="TK.fetchNewsCatalysts('${esc(idx)}')" ${ui.movers.newsLoading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.movers.newsLoading ? 'fa-spin' : ''}"></i> ${ui.movers.newsLoading ? 'Scanning…' : 'Load ' + label + ' News'}</button>
+              </div>
+            </div>
+            ${ui.movers.newsErr ? `<div class="breaker" style="margin-bottom:10px;padding:9px 12px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>News Notice</b><span>${esc(ui.movers.newsErr)}</span></div></div>` : ''}
+            ${nd ? `
+              <div class="chips" style="margin-bottom:10px">
+                ${[['all', `All (${nd.counts.total})`], ['RESULTS', `Results (${nd.counts.results})`], ['BULLISH', `Bullish (${nd.counts.bullish})`], ['BEARISH', `Bearish (${nd.counts.bearish})`], ['MACRO', 'Macro / RBI']].map(c => `<button type="button" class="chip ${nf === c[0] ? 'active' : ''}" onclick="TK.setNewsFilter('${c[0]}')">${c[1]}</button>`).join('')}
+              </div>
+              <div class="news-grid">${items.length ? items.slice(0, 12).map(it => `<a class="news-item ${it.bias.toLowerCase()}" href="${esc(it.link)}" target="_blank" rel="noopener">
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="tag ${it.bias === 'BULLISH' ? 'win' : it.bias === 'BEARISH' ? 'loss' : ''}" style="font-size:.55rem">${esc(it.bias)}</span>
+                  <span class="tag amber" style="font-size:.55rem">${esc(it.category)}</span>
+                  ${it.source ? `<small class="txt-dim" style="font-size:.63rem">${esc(it.source)}</small>` : ''}
+                </div>
+                <b>${esc(it.title)}</b>
+              </a>`).join('') : '<p class="txt-dim" style="font-size:.76rem">No headlines match this filter.</p>'}</div>
+            ` : `<p class="txt-dim" style="font-size:.76rem">Click <b>Load ${label} News</b> for index catalysts, or click <b>any stock name</b> above (HDFCBANK, RELIANCE, INFY…) to check its earnings, deals &amp; rating news right away.</p>`}
+          `;
+        })()}
+      </div>
+`;
   }
 
   /* ===================== 2. CALENDAR HEATMAP ===================== */
@@ -4237,6 +4701,15 @@
     fillPlanFromPulse,
     setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
     toggleMarketAuto: v => { ui.market.auto15m = !!v; toast(v ? 'Auto-fetching PCR every 15 min!' : 'Auto 15m OFF', 'xp'); },
+    fetchIndexMovers,
+    setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
+    setMoversFilter: f => { ui.movers.filter = f; renderIndexMovers(document.getElementById('viewRoot')); },
+    setMoversSort: s => { ui.movers.sort = s; renderIndexMovers(document.getElementById('viewRoot')); },
+    setMoversQ: q => { ui.movers.q = q; renderIndexMovers(document.getElementById('viewRoot')); },
+    toggleMoversAuto: v => { ui.movers.auto2m = !!v; toast(v ? 'Auto-refreshing Movers every 2 min!' : 'Auto 2m OFF', 'xp'); },
+    fetchNewsCatalysts,
+    openStockNewsModal,
+    setNewsFilter: f => { ui.movers.newsFilter = f; renderIndexMovers(document.getElementById('viewRoot')); },
     openHolidaysModal,
     fetchNseHolidays,
     loadBuiltinHolidays: () => {
@@ -4528,6 +5001,9 @@
   setInterval(() => {
     if (ui.kotak.connected && state.settings && state.settings.kotakAutoPoll && document.visibilityState === 'visible' && navigator.onLine !== false && isMarketHoursIST()) {
       syncKotakTrades(true);
+    }
+    if (ui.movers.auto2m && ui.view === 'movers' && isCloudConfigured() && TK_API.token && document.visibilityState === 'visible' && navigator.onLine !== false && isMarketHoursIST()) {
+      fetchIndexMovers(true);
     }
   }, 120000);
   setInterval(() => {
