@@ -3693,21 +3693,74 @@
     try { if (_tvResizeObs) { _tvResizeObs.disconnect(); _tvResizeObs = null; } } catch (e) {}
     try { if (_tvChartInst) { _tvChartInst.remove(); _tvChartInst = null; } } catch (e) {}
   }
+  function parseCandleEpochIst(raw, fallbackDate, prevMins, dayState) {
+    // Returns Unix seconds shifted so Lightweight Charts (UTC axis) displays EXACT IST clock time!
+    const istShift = 5.5 * 3600;
+    const s = String(raw || '').trim();
+    // 1) Pure numeric Unix timestamp (seconds or ms)
+    if (/^\d{10,13}$/.test(s)) {
+      const n = Number(s);
+      return { t: Math.floor((n > 1e12 ? n / 1000 : n) + istShift), mins: null };
+    }
+    // 2) Full date+time string (e.g. "2027-01-01T10:30:00+05:30" or "2027-01-01 10:30:00" or "2027-01-01")
+    const fullM = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+    if (fullM) {
+      const dt = fullM[1];
+      const hh = Number(fullM[2] || 9);
+      const mm = Number(fullM[3] || 15);
+      const ss = Number(fullM[4] || 0);
+      // Treat exact wall-clock date/time as UTC directly for Lightweight Charts display (no double-shift!)
+      const hasTz = /[Z+-]\d{2}:?\d{2}$|Z$/i.test(s);
+      const epoch = hasTz
+        ? Math.floor(Date.parse(s) / 1000) + istShift
+        : Math.floor(Date.UTC(Number(dt.slice(0, 4)), Number(dt.slice(5, 7)) - 1, Number(dt.slice(8, 10)), hh, mm, ss) / 1000);
+      return { t: epoch, mins: hh * 60 + mm };
+    }
+    // 3) HH:MM only (legacy cached candles before v27): walk backward across real day breaks
+    const hm = s.match(/^(\d{1,2}):(\d{2})$/);
+    if (hm) {
+      const hh = Number(hm[1]), mm = Number(hm[2]);
+      const mins = hh * 60 + mm;
+      const dStr = dayState.curDate || fallbackDate || localDay();
+      return { t: Math.floor(Date.UTC(Number(dStr.slice(0, 4)), Number(dStr.slice(5, 7)) - 1, Number(dStr.slice(8, 10)), hh, mm, 0) / 1000), mins };
+    }
+    return { t: 0, mins: null };
+  }
+
   function buildTvBars(candles, tf, baseDateIso) {
     const stepMap = { '5min': 300, '10min': 600, '15min': 900, '30min': 1800, '60min': 3600, 'D': 86400 };
     const step = stepMap[tf] || 900;
-    const baseMs = Date.parse((baseDateIso || localDay()) + 'T09:15:00+05:30') || Date.now();
-    // Convert raw candles into strictly ascending Unix timestamps (IST offset shifted for clean axis display)
-    const istShift = 5.5 * 3600;
+    const anchorDate = baseDateIso || localDay();
+    const hasFull = candles.some(c => c.fullTs && /\d{4}-\d{2}-\d{2}|\d{10,13}/.test(String(c.fullTs)));
+
+    // For legacy HH:MM-only candles, assign dates walking BACKWARD from anchorDate so 09:15..15:15 match exact IST clock!
+    const assignedDates = new Array(candles.length).fill(anchorDate);
+    if (!hasFull) {
+      let curD = new Date(anchorDate + 'T12:00:00');
+      const prevDayWeekday = dt => {
+        const nd = new Date(dt.getTime() - 86400000);
+        while (nd.getDay() === 0 || nd.getDay() === 6) nd.setTime(nd.getTime() - 86400000);
+        return nd;
+      };
+      let nextMins = null;
+      for (let i = candles.length - 1; i >= 0; i--) {
+        const hm = String(candles[i].ts || '').match(/^(\d{1,2}):(\d{2})$/);
+        const mins = hm ? (Number(hm[1]) * 60 + Number(hm[2])) : null;
+        if (nextMins != null && mins != null && mins >= nextMins) {
+          curD = prevDayWeekday(curD);
+        }
+        assignedDates[i] = localDay(curD);
+        nextMins = mins;
+      }
+    }
+
     const out = [];
     let lastT = 0;
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
-      let t = Math.floor(baseMs / 1000) - (candles.length - 1 - i) * step + istShift;
-      // If candle has full parseable timestamp string, use exact epoch!
-      if (c.fullTs && !isNaN(Date.parse(c.fullTs))) {
-        t = Math.floor(Date.parse(c.fullTs) / 1000) + istShift;
-      }
+      const raw = (c.fullTs && /\d{4}-\d{2}-\d{2}|\d{10,13}/.test(String(c.fullTs))) ? c.fullTs : c.ts;
+      const p = parseCandleEpochIst(raw, assignedDates[i], null, { curDate: assignedDates[i] });
+      let t = p.t || (lastT ? lastT + step : Math.floor(Date.now() / 1000));
       if (t <= lastT) t = lastT + step;
       lastT = t;
       out.push({
@@ -5216,40 +5269,121 @@
       }
     });
   }
+  function detectReplayFvgs(candles, spot) {
+    const bull = [], bear = [];
+    for (let i = 2; i < candles.length; i++) {
+      const c0 = candles[i - 2], c2 = candles[i];
+      if (c2.l > c0.h && (c2.l - c0.h) >= 4) {
+        const low = round2(c0.h), high = round2(c2.l);
+        const broken = spot < low;
+        if (!broken) bull.push({ type: 'BULL', low, high, mid: round2((low + high) / 2), status: (spot >= low && spot <= high) ? 'RETEST' : 'OPEN', ts: c2.ts || '' });
+      } else if (c2.h < c0.l && (c0.l - c2.h) >= 4) {
+        const low = round2(c2.h), high = round2(c0.l);
+        const broken = spot > high;
+        if (!broken) bear.push({ type: 'BEAR', low, high, mid: round2((low + high) / 2), status: (spot >= low && spot <= high) ? 'RETEST' : 'OPEN', ts: c2.ts || '' });
+      }
+    }
+    const nearBull = bull.length ? bull[bull.length - 1] : null;
+    const nearBear = bear.length ? bear[bear.length - 1] : null;
+    let activeHit = null;
+    if (nearBull && spot >= nearBull.low - 2 && spot <= nearBull.high + 2) activeHit = { type: 'BULL', note: `Retesting Bull FVG ${Math.round(nearBull.low)}–${Math.round(nearBull.high)}` };
+    else if (nearBear && spot >= nearBear.low - 2 && spot <= nearBear.high + 2) activeHit = { type: 'BEAR', note: `Retesting Bear FVG ${Math.round(nearBear.low)}–${Math.round(nearBear.high)}` };
+    return { bull: nearBull ? [nearBull] : [], bear: nearBear ? [nearBear] : [], activeHit };
+  }
+
+  function assignReplayCandleDates(candles, anchorDateIso) {
+    const anchor = anchorDateIso || localDay();
+    const out = new Array(candles.length).fill(anchor);
+    const hasFull = candles.some(c => c.fullTs && /\d{4}-\d{2}-\d{2}/.test(String(c.fullTs)));
+    if (hasFull) {
+      candles.forEach((c, i) => {
+        const m = String(c.fullTs || '').match(/^(\d{4}-\d{2}-\d{2})/);
+        if (m) out[i] = m[1];
+      });
+      return out;
+    }
+    let curD = new Date(anchor + 'T12:00:00');
+    const prevWeekday = dt => {
+      const nd = new Date(dt.getTime() - 86400000);
+      while (nd.getDay() === 0 || nd.getDay() === 6) nd.setTime(nd.getTime() - 86400000);
+      return nd;
+    };
+    let nextMins = null;
+    for (let i = candles.length - 1; i >= 0; i--) {
+      const hm = String(candles[i].ts || '').match(/^(\d{1,2}):(\d{2})$/);
+      const mins = hm ? (Number(hm[1]) * 60 + Number(hm[2])) : null;
+      if (nextMins != null && mins != null && mins >= nextMins) curD = prevWeekday(curD);
+      out[i] = localDay(curD);
+      nextMins = mins;
+    }
+    return out;
+  }
+
   function getReplayableDates() {
     const store = state.pcrHistory || {};
     const seen = {};
     Object.keys(store).forEach(k => {
       const m = k.match(/^NIFTY_(\d{4}-\d{2}-\d{2})$/);
-      if (m && Array.isArray(store[k]) && store[k].length >= 2) seen[m[1]] = store[k];
-      else if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Array.isArray(store[k]) && store[k].length >= 2 && !seen[k]) seen[k] = store[k];
+      if (m && Array.isArray(store[k]) && store[k].length >= 1) seen[m[1]] = store[k];
+      else if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Array.isArray(store[k]) && store[k].length >= 1 && !seen[k]) seen[k] = store[k];
     });
-    return Object.keys(seen).sort().reverse().map(d => ({ date: d, hist: seen[d].slice().sort((a, b) => a.slot.localeCompare(b.slot)) }));
+    const mp = loadMpCache('NIFTY');
+    const allCandles = (mp && mp.technicals && Array.isArray(mp.technicals.recentCandles)) ? mp.technicals.recentCandles : [];
+    const candleByDate = {};
+    if (allCandles.length >= 5) {
+      const datesArr = assignReplayCandleDates(allCandles, mp.date || localDay());
+      allCandles.forEach((c, i) => {
+        const d = datesArr[i];
+        candleByDate[d] = (candleByDate[d] || 0) + 1;
+      });
+      Object.keys(candleByDate).forEach(d => {
+        if (candleByDate[d] >= 3 && !seen[d]) seen[d] = [];
+      });
+    }
+    return Object.keys(seen)
+      .filter(d => (seen[d].length >= 2) || ((candleByDate[d] || 0) >= 3))
+      .sort().reverse()
+      .map(d => ({
+        date: d,
+        hist: seen[d].slice().sort((a, b) => a.slot.localeCompare(b.slot)),
+        candleCount: candleByDate[d] || 0
+      }));
   }
 
   function runBotDayReplay(dateArg) {
     const dates = getReplayableDates();
     const chosen = dates.find(d => d.date === dateArg) || dates[0];
-    if (!chosen || chosen.hist.length < 2) return null;
+    if (!chosen) return null;
     const date = chosen.date;
-    const hist = chosen.hist;
+    const hist = chosen.hist || [];
+    const mp = loadMpCache('NIFTY');
+    const allCandles = (mp && mp.technicals && Array.isArray(mp.technicals.recentCandles)) ? mp.technicals.recentCandles : [];
+    const candleDates = allCandles.length >= 5 ? assignReplayCandleDates(allCandles, mp.date || localDay()) : [];
+    const dayCandleIdxs = [];
+    for (let k = 0; k < allCandles.length; k++) {
+      if (candleDates[k] === date) dayCandleIdxs.push(k);
+    }
+    const useCandles = dayCandleIdxs.length >= 3;
+    if (!useCandles && hist.length < 2) return null;
+
     const lotSz = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
     const cap = ensureBotsState().capital || 50000;
     const isExp = isExpiryDay(date);
-    const thetaPer15m = isExp ? 0.85 : 0.35; // Realistic 15m theta decay proxy (₹/option)
+    const thetaPerBar = isExp ? 0.85 : 0.35; // Realistic 15m theta decay proxy (₹/option)
 
     // Optional Intraday Trend & Heavyweight snapshots for that exact day
     let mvTrend = [], hwHist = [];
     try { mvTrend = (JSON.parse(localStorage.getItem(MV_TREND_KEY) || '{}'))['NIFTY_' + date] || []; } catch (e) {}
     try { hwHist = (JSON.parse(localStorage.getItem(HW_HIST_KEY) || '{}'))['NIFTY_' + date] || []; } catch (e) {}
 
-    const findNearest = (arr, slotStr) => {
+    const findNearest = (arr, slotStr, keyName) => {
       if (!arr || !arr.length) return null;
       const tM = parseTimeMins(slotStr);
       if (tM == null) return null;
+      const fld = keyName || 't';
       let best = null, bestD = 9999;
       arr.forEach(x => {
-        const xm = parseTimeMins(x.t || '');
+        const xm = parseTimeMins(x[fld] || '');
         if (xm == null) return;
         const d = Math.abs(xm - tM);
         if (d <= 20 && d < bestD) { bestD = d; best = x; }
@@ -5257,27 +5391,82 @@
       return best;
     };
 
+    // Build unified replay timeline: prefer 15m candles (so SMC Sniper & Day H/L Sweep match live Test-Run!), fallback to PCR bars
+    const timeline = [];
+    if (useCandles) {
+      let runH = -Infinity, runL = Infinity;
+      dayCandleIdxs.forEach(idx => {
+        const c = allCandles[idx];
+        if (c.h > runH) runH = c.h;
+        if (c.l < runL) runL = c.l;
+        const slot = String(c.ts || '').slice(0, 5);
+        const pcrCur = findNearest(hist, slot, 'slot');
+        const pcrIdx = pcrCur ? hist.indexOf(pcrCur) : -1;
+        const pcrPrev = pcrIdx > 0 ? hist[pcrIdx - 1] : null;
+        timeline.push({
+          slot, spot: Number(c.c) || 0, dayH: runH, dayL: runL,
+          candleIdx: idx, pcrCur, pcrPrev, isCandle: true
+        });
+      });
+    } else {
+      hist.forEach((h, idx) => {
+        timeline.push({
+          slot: h.slot, spot: Number(h.spot) || 0, dayH: null, dayL: null,
+          candleIdx: -1, pcrCur: h, pcrPrev: idx > 0 ? hist[idx - 1] : null, isCandle: false
+        });
+      });
+    }
+
+    // Prior-day levels (without future lookahead) for candle replay
+    const pdhRef = (mp && mp.technicals && mp.technicals.pdh) ? Number(mp.technicals.pdh) : null;
+    const pdlRef = (mp && mp.technicals && mp.technicals.pdl) ? Number(mp.technicals.pdl) : null;
+    const pdcRef = (mp && mp.technicals && mp.technicals.pdc) ? Number(mp.technicals.pdc) : null;
+
     const botState = {};
     BOT_DEFS.forEach(d => {
       botState[d.id] = { def: d, open: null, closed: [], equityCurve: [cap], equity: cap, fees: 0, peak: cap, maxDD: 0 };
     });
 
-    const labels = hist.map(h => h.slot);
-    for (let i = 0; i < hist.length; i++) {
-      const cur = hist[i];
-      const prev = i > 0 ? hist[i - 1] : null;
-      const spot = Number(cur.spot) || 0;
+    const labels = timeline.map(b => b.slot);
+    let smcHits = 0, hlHits = 0, pcrChecked = 0;
+
+    for (let i = 0; i < timeline.length; i++) {
+      const bar = timeline[i];
+      const prevBar = i > 0 ? timeline[i - 1] : null;
+      const spot = bar.spot;
       if (!spot) continue;
-      const d15 = prev ? round2((cur.pcrOi || 0) - (prev.pcrOi || 0)) : 0;
-      const dSpot = prev && prev.spot ? round2(spot - prev.spot) : 0;
-      const strad = Number(cur.atmStraddle) > 0 ? Number(cur.atmStraddle) : 180;
+      const cur = bar.pcrCur;
+      const prev = bar.pcrPrev;
+      if (cur) pcrChecked++;
+      const d15 = (cur && prev) ? round2((cur.pcrOi || 0) - (prev.pcrOi || 0)) : 0;
+      const dSpot = prev && prev.spot ? round2(spot - prev.spot) : (prevBar && prevBar.spot ? round2(spot - prevBar.spot) : 0);
+      const strad = (cur && Number(cur.atmStraddle) > 0) ? Number(cur.atmStraddle) : ((mp && mp.optionChain && Number(mp.optionChain.atmStraddle) > 0) ? Number(mp.optionChain.atmStraddle) : 180);
       const atmStep = 50;
       const atmStrike = Math.round(spot / atmStep) * atmStep;
-      const trPt = findNearest(mvTrend, cur.slot);
+      const trPt = findNearest(mvTrend, bar.slot, 't');
       const buyPct = trPt ? Number(trPt.buyPct || 50) : null;
-      const hwPt = findNearest(hwHist, cur.slot);
-      const hwPrev = i > 0 ? findNearest(hwHist, hist[i - 1].slot) : null;
-      const isLast = (i === hist.length - 1);
+      const hwPt = findNearest(hwHist, bar.slot, 't');
+      const hwPrev = prevBar ? findNearest(hwHist, prevBar.slot, 't') : null;
+      const isLast = (i === timeline.length - 1);
+
+      // Compute progressive candle-based signals ONCE per bar (no lookahead!)
+      let smcSig = null, hlSig = null;
+      if (bar.isCandle && bar.candleIdx >= 4) {
+        const slice = allCandles.slice(0, bar.candleIdx + 1);
+        const sliceMp = {
+          date,
+          spot: { ltp: spot, high: bar.dayH, low: bar.dayL },
+          technicals: {
+            recentCandles: slice,
+            pdh: pdhRef, pdl: pdlRef, pdc: pdcRef,
+            fvgs: detectReplayFvgs(slice, spot)
+          }
+        };
+        const smcRes = analyzeSmc15m(sliceMp);
+        if (smcRes && smcRes.sniperSignal) { smcSig = smcRes.sniperSignal; smcHits++; }
+        const hlRes = analyzeDayHLSweep(sliceMp);
+        if (hlRes && hlRes.signal) { hlSig = hlRes.signal; hlHits++; }
+      }
 
       // Compute pseudo heavyweight flip delta for this bar if snapshots exist
       let hwBullFlip = 0, hwBearFlip = 0, hwSwing = 0;
@@ -5293,9 +5482,11 @@
 
       // Build consensus score for Analyst Sniper
       let cBull = 0, cBear = 0;
-      if (cur.pcrOi >= 1.15) cBull++; else if (cur.pcrOi <= 0.85) cBear++;
-      if (d15 >= 0.04) cBull++; else if (d15 <= -0.04) cBear++;
-      if ((cur.netOiDiff || 0) > 100000) cBull++; else if ((cur.netOiDiff || 0) < -100000) cBear++;
+      if (cur) {
+        if (cur.pcrOi >= 1.15) cBull++; else if (cur.pcrOi <= 0.85) cBear++;
+        if (d15 >= 0.04) cBull++; else if (d15 <= -0.04) cBear++;
+        if ((cur.netOiDiff || 0) > 100000) cBull++; else if ((cur.netOiDiff || 0) < -100000) cBear++;
+      }
       if (dSpot > 10) cBull++; else if (dSpot < -10) cBear++;
       if (buyPct != null) { if (buyPct >= 58) cBull++; else if (buyPct <= 42) cBear++; }
 
@@ -5308,11 +5499,11 @@
           const op = bs.open;
           const move = op.side === 'CE' ? (spot - op.entrySpot) : (op.entrySpot - spot);
           const barsHeld = i - op.entryIdx;
-          const estLtp = Math.max(0.5, round2(op.entryRaw + move * delta - barsHeld * thetaPer15m));
+          const estLtp = Math.max(0.5, round2(op.entryRaw + move * delta - barsHeld * thetaPerBar));
           let exitReason = '';
           if (estLtp <= op.sl) exitReason = `SL (-${Math.round(def.slPct * 100)}%)`;
           else if (estLtp >= op.target) exitReason = `Target (+${Math.round(def.tgtPct * 100)}%)`;
-          else if (isLast || cur.slot >= '15:15') exitReason = 'EOD Close';
+          else if (isLast || bar.slot >= '15:15') exitReason = 'EOD Close';
 
           if (exitReason) {
             const slip = Math.max(0.25, round2(estLtp * 0.005));
@@ -5323,7 +5514,7 @@
             bs.equity = round2(bs.equity + pnl);
             bs.fees = round2(bs.fees + chg);
             bs.closed.push({
-              botId: def.id, botName: def.name, time: op.time, exitTime: cur.slot,
+              botId: def.id, botName: def.name, time: op.time, exitTime: bar.slot,
               symbol: op.symbol, side: op.side, qty: op.qty, entry: op.entry, exit: fillExit,
               charges: chg, pnl, reason: exitReason, why: op.why
             });
@@ -5335,27 +5526,32 @@
           }
         }
 
-        // 2) Check new entry (max 3 trades/day, skip final bar)
-        if (!bs.open && !isLast && cur.slot < '15:15' && bs.closed.length < 3 && i > 0) {
+        // 2) Check new entry (max 3 trades/day, skip final bar so every entry has an exit bar)
+        const allowEntryBar = !isLast && bar.slot < '15:15' && bs.closed.length < 3 && (bar.isCandle || i > 0);
+        if (!bs.open && allowEntryBar) {
           let sig = null;
-          if (def.id === 'pcr_trend') {
+          if (def.id === 'pcr_trend' && cur) {
             if (cur.pcrOi >= 1.15 && (cur.netOiDiff || 0) > 100000 && d15 >= 0.02 && !(dSpot > 15 && d15 < -0.04)) sig = { side: 'CE', why: `PCR ${cur.pcrOi.toFixed(2)} Δ+${d15.toFixed(2)}` };
             else if (cur.pcrOi <= 0.85 && (cur.netOiDiff || 0) < -100000 && d15 <= -0.02 && !(dSpot < -15 && d15 > 0.04)) sig = { side: 'PE', why: `PCR ${cur.pcrOi.toFixed(2)} Δ${d15.toFixed(2)}` };
           } else if (def.id === 'hw_flip') {
             if (hwBullFlip >= 1 && hwSwing >= 4) sig = { side: 'CE', why: `${hwBullFlip} Bear→Bull flip` };
             else if (hwBearFlip >= 1 && hwSwing <= -4) sig = { side: 'PE', why: `${hwBearFlip} Bull→Bear flip` };
-            else if (!hwPt && dSpot >= 22 && d15 >= 0.03) sig = { side: 'CE', why: 'Spot impulse proxy (no HW snap)' };
-            else if (!hwPt && dSpot <= -22 && d15 <= -0.03) sig = { side: 'PE', why: 'Spot impulse proxy (no HW snap)' };
+            else if (!hwPt && cur && dSpot >= 22 && d15 >= 0.03) sig = { side: 'CE', why: 'Spot impulse proxy (no HW snap)' };
+            else if (!hwPt && cur && dSpot <= -22 && d15 <= -0.03) sig = { side: 'PE', why: 'Spot impulse proxy (no HW snap)' };
           } else if (def.id === 'vol_mom') {
-            const vp = Number(cur.atmPcrVol || cur.pcrVol || 1);
-            if ((buyPct != null && buyPct >= 58) || (buyPct == null && vp >= 1.25 && dSpot > 0)) sig = { side: 'CE', why: buyPct != null ? `Buy Vol ${buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
-            else if ((buyPct != null && buyPct <= 42) || (buyPct == null && vp <= 0.80 && dSpot < 0)) sig = { side: 'PE', why: buyPct != null ? `Sell Vol ${100 - buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
-          } else if (def.id === 'trap_fade') {
+            const vp = cur ? Number(cur.atmPcrVol || cur.pcrVol || 1) : null;
+            if ((buyPct != null && buyPct >= 58) || (buyPct == null && vp != null && vp >= 1.25 && dSpot > 0)) sig = { side: 'CE', why: buyPct != null ? `Buy Vol ${buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
+            else if ((buyPct != null && buyPct <= 42) || (buyPct == null && vp != null && vp <= 0.80 && dSpot < 0)) sig = { side: 'PE', why: buyPct != null ? `Sell Vol ${100 - buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
+          } else if (def.id === 'trap_fade' && cur) {
             if (dSpot > 15 && d15 < -0.04) sig = { side: 'PE', why: 'Bearish PCR trap' };
             else if (dSpot < -15 && d15 > 0.04) sig = { side: 'CE', why: 'Support PCR bounce' };
-          } else if (def.id === 'consensus') {
+          } else if (def.id === 'consensus' && cur) {
             if (cBull - cBear >= 3) sig = { side: 'CE', why: `Consensus ${cBull}:${cBear}` };
             else if (cBear - cBull >= 3) sig = { side: 'PE', why: `Consensus ${cBear}:${cBull}` };
+          } else if (def.id === 'smc_sniper' && smcSig) {
+            sig = smcSig;
+          } else if (def.id === 'hl_sweep' && hlSig) {
+            sig = hlSig;
           }
 
           if (sig) {
@@ -5365,7 +5561,7 @@
             const fillEntry = round2(entryRaw + slip);
             if (fillEntry * lotSz <= bs.equity) {
               bs.open = {
-                time: cur.slot, entryIdx: i, entrySpot: spot,
+                time: bar.slot, entryIdx: i, entrySpot: spot,
                 strike, side: sig.side, symbol: `NIFTY ${strike} ${sig.side}`,
                 qty: lotSz, entryRaw, entry: fillEntry,
                 sl: round2(fillEntry * (1 - def.slPct)),
@@ -5398,7 +5594,21 @@
     const allTrades = summary.reduce((acc, s) => acc.concat(s.closed), []).sort((a, b) => a.time.localeCompare(b.time));
     const userDayTrades = state.trades.filter(t => t.date === date);
     const userDayNet = round2(userDayTrades.reduce((s, t) => s + t.pnl, 0));
-    return { date, bars: hist.length, isExp, spotOpen: hist[0].spot, spotClose: hist[hist.length - 1].spot, labels, summary, allTrades, userDayNet, userDayCount: userDayTrades.length, hasMvTrend: mvTrend.length > 0, hasHwHist: hwHist.length > 1 };
+    let zeroReason = '';
+    if (!allTrades.length) {
+      if (!useCandles && hist.length <= 2) zeroReason = `Only ${hist.length} PCR snapshot(s) saved and no 15m candles cached for ${date}. Save 3+ PCR bars (Auto 15m ON) or fetch Market Pulse candles for ${date}.`;
+      else if (!useCandles) zeroReason = `Replayed ${hist.length} PCR bar(s) only (no 15m candles cached for ${date}, so SMC Sniper & Day H/L Sweep could not run).`;
+      else if (!pcrChecked) zeroReason = `Replayed ${timeline.length} 15m candles with 0 PCR snapshots for ${date} — SMC/H&L bots saw ${smcHits}/${hlHits} raw signal hits (skipped on final bar or choppy range).`;
+      else zeroReason = `Evaluated ${timeline.length} candles + ${hist.length} PCR bars — no bot hit entry criteria before 15:15 IST (choppy/flat session).`;
+    }
+    return {
+      date, bars: timeline.length, candleBars: useCandles ? timeline.length : 0, pcrBars: hist.length,
+      source: useCandles ? (hist.length ? 'candles+pcr' : 'candles') : 'pcr',
+      zeroReason, isExp,
+      spotOpen: timeline[0].spot, spotClose: timeline[timeline.length - 1].spot,
+      labels, summary, allTrades, userDayNet, userDayCount: userDayTrades.length,
+      hasMvTrend: mvTrend.length > 0, hasHwHist: hwHist.length > 1
+    };
   }
 
   function drawReplayChart(rep) {
@@ -5407,7 +5617,7 @@
     const isLight = document.body.classList.contains('light');
     const tickC = isLight ? '#525e58' : '#8b9893';
     const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
-    const colors = { pcr_trend: '#f59e0b', hw_flip: '#06b6d4', vol_mom: '#10b981', trap_fade: '#ec4899', consensus: '#a855f7' };
+    const colors = { pcr_trend: '#f59e0b', hw_flip: '#06b6d4', vol_mom: '#10b981', trap_fade: '#ec4899', consensus: '#a855f7', smc_sniper: '#22c55e', hl_sweep: '#f97316' };
     ui.charts.botRep = new Chart(el.getContext('2d'), {
       type: 'line',
       data: {
@@ -5501,16 +5711,16 @@
           <div class="sec-h" style="margin-top:0">
             <div>
               <h2><i class="fas fa-clock-rotate-left txt-amber"></i> Day Replay &amp; Backtest Simulator</h2>
-              <div class="txt-dim" style="font-size:.72rem">Replay any saved session bar-by-bar (15m snapshots) to see how all 5 bots would have performed vs you — even after market close or on weekends!</div>
+              <div class="txt-dim" style="font-size:.72rem">Replay any saved session bar-by-bar (15m candles + PCR snapshots) to see how all 7 bots would have performed vs you — even after market close or on weekends!</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-              ${dates.length ? `<select id="rep_date" style="padding:6px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.78rem">${dates.map(d => `<option value="${esc(d.date)}" ${rep && rep.date === d.date ? 'selected' : ''}>${esc(d.date)} (${d.hist.length} bars)</option>`).join('')}</select>
-              <button type="button" class="btn sm prim" onclick="TK.runBotReplay()"><i class="fas fa-play"></i> Replay Day</button>` : `<span class="tag">Need 2+ 15m bars</span>`}
+              ${dates.length ? `<select id="rep_date" style="padding:6px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.78rem">${dates.map(d => `<option value="${esc(d.date)}" ${rep && rep.date === d.date ? 'selected' : ''}>${esc(d.date)} (${d.candleCount >= 3 ? `${d.candleCount}c` : ''}${d.candleCount >= 3 && d.hist.length ? '+' : ''}${d.hist.length ? `${d.hist.length}p` : ''})</option>`).join('')}</select>
+              <button type="button" class="btn sm prim" onclick="TK.runBotReplay()"><i class="fas fa-play"></i> Replay Day</button>` : `<span class="tag">Need 3+ candles or 2+ PCR bars</span>`}
             </div>
           </div>
           ${rep ? `
             <div class="txt-dim" style="font-size:.72rem;margin-bottom:10px">
-              Replayed <b>${esc(rep.date)}</b> (${rep.bars} bars · Spot ${rep.spotOpen} → ${rep.spotClose}${rep.isExp ? ' · <b>Expiry theta</b>' : ''}) · Pricing uses <b>Delta-Theta proxy</b> (0.50 ATM / 0.62 1-ITM + 0.5% slippage + real F&amp;O charges).
+              Replayed <b>${esc(rep.date)}</b> · <span class="tag ${rep.candleBars ? 'win' : 'amber'}" style="font-size:.55rem">${rep.source === 'candles+pcr' ? `${rep.candleBars} 15m candles + ${rep.pcrBars} PCR bars` : rep.source === 'candles' ? `${rep.candleBars} 15m candles (no PCR bars)` : `${rep.pcrBars} PCR bars only`}</span> · Spot ${rep.spotOpen} → ${rep.spotClose}${rep.isExp ? ' · <b>Expiry theta</b>' : ''} · <b>Delta-Theta proxy</b> (0.50 ATM / 0.62 1-ITM + 0.5% slippage + real F&amp;O charges).
               ${rep.userDayCount ? ` · <b>Your actual P&amp;L that day: <span class="${rep.userDayNet >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(rep.userDayNet, true)}</span> (${rep.userDayCount}t)</b>` : ''}
             </div>
             <div class="chart-box sm" style="margin-bottom:14px"><canvas id="botReplayChart"></canvas></div>
@@ -5535,8 +5745,8 @@
                 <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
                 <td><span class="tag" style="font-size:.55rem">${esc(t.reason)}</span> <small class="txt-dim">${esc(t.why)}</small></td>
               </tr>`).join('')}</tbody>
-            </table></div>` : `<div class="txt-dim" style="font-size:.76rem">No bots triggered entries on ${esc(rep.date)} (choppy/flat bars).</div>`}
-          ` : `<div class="empty" style="padding:18px"><p>${dates.length ? 'Select a saved date and click <b>Replay Day</b> to simulate every 15-minute bar!' : 'Log 2+ 15-min PCR snapshots during market hours (turn <b>Auto 15m ON</b> or run <code>setupPcr15MinTrigger()</code>) — then replay the entire day anytime!'}</p></div>`}
+            </table></div>` : `<div class="txt-dim" style="font-size:.76rem">${esc(rep.zeroReason || `No bots triggered entries on ${rep.date} (choppy/flat bars).`)}</div>`}
+          ` : `<div class="empty" style="padding:18px"><p>${dates.length ? 'Select a saved date and click <b>Replay Day</b> to simulate every 15-minute bar across all 7 bots!' : 'Fetch Market Pulse candles (3+ 15m bars) or log 2+ 15-min PCR snapshots (turn <b>Auto 15m ON</b>) — then replay the entire day anytime!'}</p></div>`}
         </div>`;
       })()}
     `;
@@ -5563,7 +5773,7 @@
       <div class="ph">
         <div>
           <h1><i class="fas fa-flask txt-emerald"></i> Paper Trading &amp; Bot Arena <span class="tag win" style="vertical-align:middle;font-size:.58rem">₹0 RISK</span></h1>
-          <p>Trade manually or race <b>5 live NIFTY option-buying bots (₹50K each)</b> against yourself using real Kotak Neo LTPs — realistic slippage &amp; charges included.</p>
+          <p>Trade manually or race <b>7 live NIFTY option-buying bots (₹50K each)</b> against yourself using real Kotak Neo LTPs — realistic slippage &amp; charges included.</p>
         </div>
         <div class="ph-actions">
           <button type="button" class="btn" onclick="TK.refreshPaperLive()"><i class="fas fa-arrows-rotate"></i> Refresh Live LTP</button>
@@ -7581,10 +7791,10 @@
     runBotReplay: dateArg => {
       const d = dateArg || (document.getElementById('rep_date') && document.getElementById('rep_date').value) || '';
       const rep = runBotDayReplay(d);
-      if (!rep) { toast('Need at least 2 saved 15-min PCR bars to replay a day.', 'loss'); return; }
+      if (!rep) { toast('Need at least 3 cached 15m candles or 2 saved 15-min PCR bars to replay a day.', 'loss'); return; }
       ui.botReplay = rep;
       renderPaperDesk(document.getElementById('viewRoot'));
-      toast(`Replayed ${rep.date}: ${rep.allTrades.length} simulated bot trade(s)!`, 'win');
+      toast(`Replayed ${rep.date} (${rep.candleBars ? `${rep.candleBars} candles` : `${rep.pcrBars} PCR bars`}): ${rep.allTrades.length} simulated bot trade(s)!`, rep.allTrades.length ? 'win' : 'xp');
     },
     toggleBot: (id, on) => { ensureBotsState().enabled[id] = !!on; saveState(); toast(`${id} ${on ? 'enabled' : 'paused'}`, 'xp'); },
     runBotsNow: ignoreClock => {
