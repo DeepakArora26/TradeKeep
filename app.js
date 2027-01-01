@@ -689,9 +689,13 @@
       if (_pushAgain) { _pushAgain = false; pushToCloud(true); }
     }
   }
-  async function pullFromCloud(silent, forceFull) {
+  async function pullFromCloud(silent, forceFull, forceOverwrite) {
     if (!isCloudConfigured() || !TK_API.token) { if (!silent) openSyncModal(); return false; }
     if (_pushInFlight) return false;
+    // CRITICAL: Never let a background pull wipe unsaved local edits / newly synced Kotak trades!
+    if (!forceOverwrite && localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) {
+      return pushToCloud(true);
+    }
     const ifRev = (silent && !forceFull) ? (localStorage.getItem(REV_KEY) || '') : '';
     try {
       const res = await TK_API.getAll(ifRev);
@@ -3436,6 +3440,7 @@
         ui.kotak.maskedUcc = res.maskedUcc || '';
         ui.kotak.loggedInAt = res.loggedInAt || null;
         if (reopen) renderKotakModal();
+        else if (ui.view === 'home') nav('home');
         return true;
       }
     } catch (e) {}
@@ -3457,7 +3462,7 @@
           <div class="fg"><label>Registered Mobile</label><input id="kn_mob" placeholder="+9198XXXXXXXX" value=""></div>
           <div class="fg"><label>UCC (Client Code)</label><input id="kn_ucc" placeholder="e.g. X1Y2Z"></div>
         </div>
-        <div class="fg"><label>6-Digit Trading MPIN</label><input id="kn_mpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="new-password" data-lpignore="true"></div>
+        <div class="fg"><label>6-Digit Kotak Neo App MPIN <span class="hint">Your fixed login PIN — NOT the 30s Authenticator TOTP</span></label><div style="display:flex;gap:6px"><input id="kn_mpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="new-password" data-lpignore="true" style="flex:1"><button type="button" class="btn sm" onclick="var el=document.getElementById('kn_mpin');el.type=el.type==='password'?'text':'password';this.textContent=el.type==='password'?'Show':'Hide'">Show</button></div></div>
         <div class="modal-foot" style="justify-content:${k.configured ? 'space-between' : 'flex-end'}">
           ${k.configured ? '<button type="button" class="btn" onclick="TK.cancelKotakEdit()">Back</button>' : '<button type="button" class="btn" onclick="TK.closeModal()">Cancel</button>'}
           <button type="button" class="btn prim" onclick="TK.saveKotakConfig()"><i class="fas fa-shield-halved"></i> Save Securely</button>
@@ -3548,10 +3553,20 @@
       });
       if (added > 0) {
         state.isDemo = false;
-        saveState();
-        ui.kotak.lastMsg = `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s).`;
-        toast(`Kotak Neo: synced ${added} new trade(s)!`, 'win');
+        saveState(state, true);
         nav(ui.view);
+        if (isCloudConfigured() && TK_API.token && navigator.onLine !== false) {
+          try { localStorage.setItem(PEND_KEY, '1'); } catch (e) {}
+          clearTimeout(_pushTimer);
+          const pushed = await pushToCloud(true);
+          ui.kotak.lastMsg = pushed
+            ? `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s) & saved to Google Sheets.`
+            : `Imported ${added} new trade(s) locally (cloud sync pending — will retry automatically).`;
+          toast(pushed ? `Kotak Neo: synced ${added} trade(s) & backed up!` : `Kotak Neo: ${added} trade(s) saved locally (cloud pending)`, pushed ? 'win' : 'xp');
+        } else {
+          ui.kotak.lastMsg = `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s).`;
+          toast(`Kotak Neo: synced ${added} new trade(s)!`, 'win');
+        }
       } else {
         ui.kotak.lastMsg = `Up to date (${fills.length} fill(s) checked, 0 new paired trades).`;
         if (!silent) toast(`Kotak Neo up to date (${fills.length} fills checked).`, 'xp');
@@ -3737,7 +3752,7 @@
         if (!res || !res.success) { renderKotakModal((res && res.error) || 'Failed to save credentials.'); return; }
         ui.kotak.configured = true; ui.kotak.connected = false; ui.kotak.editSetup = false;
         ui.kotak.maskedMobile = res.maskedMobile || ''; ui.kotak.maskedUcc = res.maskedUcc || '';
-        toast('Kotak Neo credentials saved securely in Apps Script!', 'win');
+        toast('Saved to Apps Script! Now enter today’s Authenticator TOTP to connect.', 'win');
         renderKotakModal();
       } catch (e) { renderKotakModal(e.message || 'Save failed — deploy app-script.gs v4.'); }
     },
@@ -4081,7 +4096,7 @@
     maybeRefreshToken();
     refreshKotakStatus(false);
     if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) {
-      pushToCloud(true).then(() => pullFromCloud(true, true));
+      pushToCloud(true).then(ok => { if (ok) pullFromCloud(true, true); });
     } else {
       setSyncUI('saving', 'Syncing…');
       pullFromCloud(true, true);
