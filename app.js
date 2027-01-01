@@ -144,6 +144,7 @@
     charts: {},
     holYear: new Date().getFullYear(),
     holFetching: false,
+    kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
 
@@ -398,7 +399,7 @@
 
   /* ===================== Demo State & Storage ===================== */
   function defaultSettings() {
-    return { dailyMaxLoss: 3000, maxTradesPerDay: 3, expiryDays: [2], defaultLotSize: 75, niftyTueMigrated: true };
+    return { dailyMaxLoss: 3000, maxTradesPerDay: 3, expiryDays: [2], defaultLotSize: 75, niftyTueMigrated: true, kotakAutoPoll: false, kotakEstCharges: true };
   }
   function ensureStateShape(st) {
     if (!st || typeof st !== 'object') return buildDemoState();
@@ -575,7 +576,13 @@
     setKeys(entries) { return this.call('setKeys', null, { entries }, 60000); },
     uploadFile(payload) { return this.call('uploadFile', null, payload, 90000); },
     getFile(fileId) { return this.call('getFile', { fileId }, null, 45000); },
-    fetchNseHolidays(force) { return this.call('nse_holidays', force ? { force: '1' } : null, null, 30000); }
+    fetchNseHolidays(force) { return this.call('nse_holidays', force ? { force: '1' } : null, null, 30000); },
+    kotakStatus() { return this.call('kotakStatus', null, null, 15000); },
+    kotakSaveConfig(cfg) { return this.call('kotakSaveConfig', null, cfg, 20000); },
+    kotakClearConfig() { return this.call('kotakClearConfig', null, {}, 15000); },
+    kotakConnect(totp) { return this.call('kotakConnect', null, { totp }, 25000); },
+    kotakDisconnect() { return this.call('kotakDisconnect', null, {}, 15000); },
+    kotakFetchTrades() { return this.call('kotakFetchTrades', null, null, 30000); }
   };
 
   // FIX #1: Split state into chunked keys to eliminate Google Sheets' 50,000-char cell limit!
@@ -1958,6 +1965,7 @@
         <div class="ph-actions">
           <div class="chips">${['7D', '30D', '90D', '1Y', 'ALL'].map(r => `<button type="button" class="chip ${ui.range === r ? 'active' : ''}" onclick="TK.setRange('${r}')">${r}</button>`).join('')}</div>
           <button type="button" class="btn" onclick="TK.openPreMarketModal()"><i class="fas fa-compass txt-amber"></i> Game Plan</button>
+          <button type="button" class="btn" onclick="TK.openKotakModal()"><i class="fas fa-plug-circle-bolt ${ui.kotak.connected ? 'txt-win' : 'txt-amber'}"></i> ${ui.kotak.connected ? 'Kotak Live' : 'Kotak Neo'}</button>
           <button type="button" class="btn" onclick="TK.nav('import')"><i class="fas fa-file-excel txt-win"></i> Import Sheet</button>
         </div>
       </div>
@@ -3309,6 +3317,7 @@
       </div>
       <div class="fg"><label>Fallback Expiry Weekday (NIFTY default: Tue — auto-reads from symbol names first!)</label><div class="chips">${days.map(d => `<label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" class="st_exp" value="${d[0]}" ${(s.expiryDays || [2]).includes(d[0]) ? 'checked' : ''}><span>${d[1]}</span></label>`).join('')}</div></div>
       <div class="fg" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:.82rem"><i class="fas fa-calendar-xmark txt-amber"></i> NSE Trading Holidays</b><div class="txt-dim" style="font-size:.71rem">${holidaysForYear(new Date().getFullYear()).length} weekday holidays loaded for ${new Date().getFullYear()} (${esc(state.holidaysMeta?.source || 'manual')})</div></div><button type="button" class="btn sm" onclick="TK.openHolidaysModal()">Manage / Sync NSE</button></div></div>
+      <div class="fg" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:.82rem"><i class="fas fa-plug-circle-bolt ${ui.kotak.connected ? 'txt-win' : 'txt-amber'}"></i> Kotak Neo Auto-Sync (Read-Only)</b><div class="txt-dim" style="font-size:.71rem">${ui.kotak.connected ? 'Connected · 1-tap TOTP session active' : 'Pull trades directly via Kotak Neo API v2 — no static IP needed'}</div></div><button type="button" class="btn sm" onclick="TK.openKotakModal()">Configure / Sync</button></div></div>
       <div class="modal-foot"><button type="button" class="btn" onclick="TK.closeModal()">Cancel</button><button type="button" class="btn prim" onclick="TK.saveSettings()">Save Settings</button></div>`);
   }
   function openHolidaysModal(yearArg) {
@@ -3388,6 +3397,174 @@
       ui.holFetching = false;
       if (reopenModal) openHolidaysModal(ui.holYear);
       else if (ui.view === 'targets') renderTargets(document.getElementById('viewRoot'));
+    }
+  }
+
+  /* ===================== KOTAK NEO TRADE API v2 (OPTION A: 1-TAP TOTP) ===================== */
+  function estimateFnOCharges(side, qty, price) {
+    if (!state.settings || state.settings.kotakEstCharges === false) return 0;
+    const turnover = Math.max(0, (Number(qty) || 0) * (Number(price) || 0));
+    if (!turnover) return 0;
+    const brokerage = 20; // Flat ₹20 per executed order leg (Kotak Neo default estimate)
+    const stt = side === 'SELL' ? turnover * 0.001 : 0; // 0.1% STT on option sell value
+    const exch = turnover * 0.0003503; // NSE options txn fee
+    const sebi = turnover * 0.000001; // ₹10 / crore
+    const stamp = side === 'BUY' ? turnover * 0.00003 : 0; // 0.003% stamp duty on buy
+    const gst = (brokerage + exch + sebi) * 0.18;
+    return round2(brokerage + stt + exch + sebi + stamp + gst);
+  }
+
+  function isMarketHoursIST() {
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const dow = ist.getDay();
+    if (dow === 0 || dow === 6) return false;
+    const iso = localDay(ist);
+    if (isHoliday(iso)) return false;
+    const mins = ist.getHours() * 60 + ist.getMinutes();
+    return mins >= (9 * 60 + 15) && mins <= (15 * 60 + 35);
+  }
+
+  async function refreshKotakStatus(reopen) {
+    if (!isCloudConfigured() || !TK_API.token) return false;
+    try {
+      const res = await TK_API.kotakStatus();
+      if (res && res.success) {
+        ui.kotak.configured = !!res.configured;
+        ui.kotak.connected = !!res.connected;
+        ui.kotak.maskedMobile = res.maskedMobile || '';
+        ui.kotak.maskedUcc = res.maskedUcc || '';
+        ui.kotak.loggedInAt = res.loggedInAt || null;
+        if (reopen) renderKotakModal();
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function renderKotakModal(errMsg) {
+    const cloudOk = isCloudConfigured() && !!TK_API.token;
+    const k = ui.kotak;
+    const totpHelp = `<div class="ins-item" style="margin-bottom:12px"><span class="ico sm sky"><i class="fas fa-key"></i></span><div><b>Where to generate your 6-digit TOTP (one-time setup)</b><span>1. Open <a href="https://www.kotaksecurities.com/platform/kotak-neo-trade-api/totp-registration" target="_blank" rel="noopener" style="color:var(--sky);text-decoration:underline">Kotak Neo TOTP Registration</a> (or Neo App → More → Trade API → TOTP Registration).<br>2. Verify mobile OTP → select UCC → scan the QR code in <b>Google Authenticator</b> or <b>Microsoft Authenticator</b>.<br>3. Every day, open that Authenticator app and enter the rolling 6-digit code below.</span></div></div>`;
+    let bodyHtml = '';
+    if (!cloudOk) {
+      bodyHtml = `<div class="ins-item" style="margin-bottom:12px"><span class="ico sm amber"><i class="fas fa-cloud"></i></span><div><b>Connect Cloud Sync first</b><span>Kotak Neo calls run securely through your private Google Apps Script (<code>app-script.gs</code> v4) so your API token &amp; MPIN never sit in the browser and no static IP is needed for read-only tradebooks.</span></div></div><button type="button" class="btn prim" style="width:100%" onclick="TK.openSyncModal()"><i class="fas fa-cloud"></i> Open Cloud Sync</button>`;
+    } else if (!k.configured || k.editSetup) {
+      bodyHtml = `${totpHelp}
+        <p class="txt-dim" style="font-size:.73rem;margin-bottom:10px">Stored privately in your own Apps Script <code>Script Properties</code>. TradeKeep uses <b>read-only</b> tradebook endpoints only — never places orders.</p>
+        <div class="fg"><label>Kotak Neo Access Token <span class="hint">From Neo → Invest → Trade API → API Dashboard</span></label><input id="kn_token" type="password" placeholder="Paste API Dashboard access token" autocomplete="off"></div>
+        <div class="frow">
+          <div class="fg"><label>Registered Mobile</label><input id="kn_mob" placeholder="+9198XXXXXXXX" value=""></div>
+          <div class="fg"><label>UCC (Client Code)</label><input id="kn_ucc" placeholder="e.g. X1Y2Z"></div>
+        </div>
+        <div class="fg"><label>6-Digit Trading MPIN</label><input id="kn_mpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="off"></div>
+        <div class="modal-foot" style="justify-content:${k.configured ? 'space-between' : 'flex-end'}">
+          ${k.configured ? '<button type="button" class="btn" onclick="TK.cancelKotakEdit()">Back</button>' : '<button type="button" class="btn" onclick="TK.closeModal()">Cancel</button>'}
+          <button type="button" class="btn prim" onclick="TK.saveKotakConfig()"><i class="fas fa-shield-halved"></i> Save Securely</button>
+        </div>`;
+    } else if (!k.connected) {
+      bodyHtml = `<div class="card" style="padding:12px;margin-bottom:12px;background:var(--chip)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div><b style="font-size:.82rem">Account Ready</b><div class="txt-dim" style="font-size:.71rem">UCC: <b>${esc(k.maskedUcc)}</b> · Mobile: <b>${esc(k.maskedMobile)}</b></div></div>
+            <button type="button" class="btn sm" onclick="TK.editKotakSetup()"><i class="fas fa-pen"></i> Edit Creds</button>
+          </div>
+        </div>
+        ${totpHelp}
+        <div class="fg"><label>Enter 6-Digit TOTP from Google / Microsoft Authenticator</label><input id="kn_totp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="font-size:1.25rem;letter-spacing:.28em;text-align:center;font-weight:800" onkeydown="if(event.key==='Enter')TK.connectKotak()"></div>
+        <div class="modal-foot" style="justify-content:space-between">
+          <button type="button" class="btn loss-btn sm" onclick="TK.clearKotakConfig()">Remove Creds</button>
+          <button type="button" class="btn prim" onclick="TK.connectKotak()"><i class="fas fa-lock-open"></i> Connect Read-Only Session</button>
+        </div>`;
+    } else {
+      bodyHtml = `<div class="card" style="background:var(--t-win);border-color:rgba(var(--win-rgb),.4);padding:13px;margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div><b class="txt-win"><i class="fas fa-circle-check"></i> Kotak Neo Connected (Read-Only)</b><div class="txt-dim" style="font-size:.71rem">UCC: ${esc(k.maskedUcc)}${k.loggedInAt ? ' · Session since ' + new Date(k.loggedInAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}${k.lastSyncAt ? ' · Last sync ' + new Date(k.lastSyncAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}</div></div>
+            <button type="button" class="btn sm loss-btn" onclick="TK.disconnectKotak()">Disconnect</button>
+          </div>
+        </div>
+        ${k.lastMsg ? `<div class="txt-dim" style="font-size:.75rem;margin-bottom:10px">${esc(k.lastMsg)}</div>` : ''}
+        <label class="toggle-row" style="margin-bottom:8px"><input type="checkbox" ${state.settings.kotakAutoPoll ? 'checked' : ''} onchange="TK.toggleKotakOption('kotakAutoPoll',this.checked)"><span><b>Auto-sync every 2 min during market hours</b> (09:15–15:35 IST, Mon–Fri) for live Chop Loop &amp; Max-Loss alerts</span></label>
+        <label class="toggle-row" style="margin-bottom:12px"><input type="checkbox" ${state.settings.kotakEstCharges !== false ? 'checked' : ''} onchange="TK.toggleKotakOption('kotakEstCharges',this.checked)"><span><b>Auto-estimate F&amp;O charges</b> (₹20/leg + STT + NSE txn + GST — editable anytime)</span></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between">
+          <button type="button" class="btn sm" onclick="TK.editKotakSetup()"><i class="fas fa-pen"></i> Edit Creds</button>
+          <button type="button" class="btn prim" onclick="TK.syncKotakTrades(false)" ${k.syncing ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${k.syncing ? 'fa-spin' : ''}"></i> ${k.syncing ? 'Syncing…' : 'Sync Today’s Trades Now'}</button>
+        </div>`;
+    }
+    openModal(`<div class="modal-head"><h2><i class="fas fa-plug-circle-bolt txt-amber"></i> Kotak Neo Auto-Sync</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+      ${errMsg ? `<div class="breaker" style="margin-bottom:12px;padding:10px 12px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b style="font-size:.8rem">Kotak Neo Error</b><span>${esc(errMsg)}</span></div></div>` : ''}
+      ${bodyHtml}`);
+  }
+
+  async function openKotakModal() {
+    ui.kotak.editSetup = false;
+    renderKotakModal();
+    if (isCloudConfigured() && TK_API.token) await refreshKotakStatus(true);
+  }
+
+  async function syncKotakTrades(silent) {
+    if (!isCloudConfigured() || !TK_API.token) return false;
+    if (ui.kotak.syncing) return false;
+    ui.kotak.syncing = true;
+    if (!silent) renderKotakModal();
+    try {
+      const res = await TK_API.kotakFetchTrades();
+      if (!res || !res.success) {
+        if (res && res.sessionExpired) {
+          ui.kotak.connected = false;
+          state.settings.kotakAutoPoll = false;
+          saveState();
+        }
+        const msg = (res && res.error) || 'Failed to fetch Kotak Neo trades (deploy app-script.gs v4).';
+        ui.kotak.lastMsg = msg;
+        if (!silent) { renderKotakModal(msg); toast(msg, 'loss'); }
+        return false;
+      }
+      const fills = Array.isArray(res.fills) ? res.fills : [];
+      ui.kotak.lastSyncAt = res.fetchedAt || new Date().toISOString();
+      if (!fills.length) {
+        ui.kotak.lastMsg = 'No executed fills found in Kotak Neo tradebook today.';
+        if (!silent) toast('Kotak connected — 0 fills today so far.', 'xp');
+        return true;
+      }
+      const legs = fills.map(f => ({
+        date: f.date, time: f.time || '09:30', symbol: f.symbol,
+        optType: detectOptType(f.symbol, ''), side: f.side, qty: Number(f.qty) || 0,
+        price: Number(f.price) || 0, charges: estimateFnOCharges(f.side, f.qty, f.price)
+      })).filter(l => l.symbol && l.qty > 0);
+      const paired = pairOrdersFIFO(legs, 'Kotak Neo Live');
+      // Deterministic dedup key so repeated 2-min polls never duplicate trades!
+      const existingKeys = new Set(state.trades.map(t => t.kotakKey || `${t.date}|${t.time}|${t.symbol}|${t.qty}|${t.entry}|${t.exit}`));
+      let added = 0;
+      paired.forEach(p => {
+        const key = `kn|${p.date}|${p.time}|${p.exitTime || ''}|${p.symbol}|${p.side}|${p.qty}|${p.entry}|${p.exit}`;
+        if (existingKeys.has(key)) return;
+        existingKeys.add(key);
+        p.id = 'kn_' + Date.now() + '_' + added;
+        p.kotakKey = key;
+        p.expiryDate = parseExpiryFromSymbol(p.symbol, p.date) || undefined;
+        p.setup = p.decision === 'Averaged Down' ? 'Kotak Neo (Avg)' : 'Kotak Neo Live';
+        state.trades.push(p);
+        added++;
+      });
+      if (added > 0) {
+        state.isDemo = false;
+        saveState();
+        ui.kotak.lastMsg = `Imported ${added} new trade(s) from ${fills.length} Kotak fill(s).`;
+        toast(`Kotak Neo: synced ${added} new trade(s)!`, 'win');
+        nav(ui.view);
+      } else {
+        ui.kotak.lastMsg = `Up to date (${fills.length} fill(s) checked, 0 new paired trades).`;
+        if (!silent) toast(`Kotak Neo up to date (${fills.length} fills checked).`, 'xp');
+      }
+      return true;
+    } catch (e) {
+      const msg = e.message || 'Kotak sync failed';
+      ui.kotak.lastMsg = msg;
+      if (!silent) renderKotakModal(msg);
+      return false;
+    } finally {
+      ui.kotak.syncing = false;
+      if (!silent && document.getElementById('mainModal')?.classList.contains('show')) renderKotakModal();
     }
   }
 
@@ -3545,6 +3722,57 @@
       toast(`Game plan removed for ${fmtDate(iso)}`, 'xp', () => { state.prePlans[iso] = prev; saveState(); nav(ui.view); });
     },
     openSettingsModal,
+    openKotakModal,
+    editKotakSetup: () => { ui.kotak.editSetup = true; renderKotakModal(); },
+    cancelKotakEdit: () => { ui.kotak.editSetup = false; renderKotakModal(); },
+    saveKotakConfig: async () => {
+      const accessToken = (document.getElementById('kn_token')?.value || '').trim();
+      const mobile = (document.getElementById('kn_mob')?.value || '').trim();
+      const ucc = (document.getElementById('kn_ucc')?.value || '').trim();
+      const mpin = (document.getElementById('kn_mpin')?.value || '').trim();
+      if (!accessToken || !mobile || !ucc || !mpin) { renderKotakModal('Please fill in all 4 fields.'); return; }
+      try {
+        const res = await TK_API.kotakSaveConfig({ accessToken, mobile, ucc, mpin });
+        if (!res || !res.success) { renderKotakModal((res && res.error) || 'Failed to save credentials.'); return; }
+        ui.kotak.configured = true; ui.kotak.connected = false; ui.kotak.editSetup = false;
+        ui.kotak.maskedMobile = res.maskedMobile || ''; ui.kotak.maskedUcc = res.maskedUcc || '';
+        toast('Kotak Neo credentials saved securely in Apps Script!', 'win');
+        renderKotakModal();
+      } catch (e) { renderKotakModal(e.message || 'Save failed — deploy app-script.gs v4.'); }
+    },
+    clearKotakConfig: async () => {
+      try { await TK_API.kotakClearConfig(); } catch (e) {}
+      ui.kotak.configured = false; ui.kotak.connected = false; ui.kotak.editSetup = false;
+      state.settings.kotakAutoPoll = false; saveState();
+      toast('Kotak Neo credentials removed.', 'xp');
+      renderKotakModal();
+    },
+    connectKotak: async () => {
+      const totp = (document.getElementById('kn_totp')?.value || '').replace(/\D+/g, '');
+      if (totp.length !== 6) { renderKotakModal('Enter the 6-digit TOTP from your Authenticator app.'); return; }
+      try {
+        const res = await TK_API.kotakConnect(totp);
+        if (!res || !res.success) { renderKotakModal((res && res.error) || 'Kotak login failed.'); return; }
+        ui.kotak.connected = true; ui.kotak.loggedInAt = res.loggedInAt || new Date().toISOString();
+        toast('Kotak Neo connected! Pulling today’s trades…', 'win');
+        renderKotakModal();
+        await syncKotakTrades(false);
+        if (ui.view === 'home') nav('home');
+      } catch (e) { renderKotakModal(e.message || 'Connection failed — check app-script.gs v4.'); }
+    },
+    disconnectKotak: async () => {
+      try { await TK_API.kotakDisconnect(); } catch (e) {}
+      ui.kotak.connected = false; state.settings.kotakAutoPoll = false; saveState();
+      toast('Kotak Neo session disconnected.', 'xp');
+      renderKotakModal();
+      if (ui.view === 'home') nav('home');
+    },
+    toggleKotakOption: (k, val) => {
+      state.settings[k] = !!val;
+      saveState();
+      toast(k === 'kotakAutoPoll' ? (val ? 'Live 2-min market-hours auto-sync ON' : 'Auto-sync OFF') : (val ? 'F&O charge estimate ON' : 'F&O charge estimate OFF'), 'xp');
+    },
+    syncKotakTrades,
     openHolidaysModal,
     fetchNseHolidays,
     loadBuiltinHolidays: () => {
@@ -3833,6 +4061,11 @@
   window.addEventListener('focus', () => autoSyncPull(false));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoSyncPull(false); });
   setInterval(() => autoSyncPull(false), 25000);
+  setInterval(() => {
+    if (ui.kotak.connected && state.settings && state.settings.kotakAutoPoll && document.visibilityState === 'visible' && navigator.onLine !== false && isMarketHoursIST()) {
+      syncKotakTrades(true);
+    }
+  }, 120000);
 
   if (state.theme === 'light') document.body.classList.add('light');
   nav('home'); refreshSyncBadge();
@@ -3845,6 +4078,7 @@
   }
   if (isCloudConfigured() && TK_API.token) {
     maybeRefreshToken();
+    refreshKotakStatus(false);
     if (localStorage.getItem(PEND_KEY) === '1' && !state.isDemo) {
       pushToCloud(true).then(() => pullFromCloud(true, true));
     } else {
