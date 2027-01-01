@@ -424,6 +424,20 @@
       st.holidaysMeta = { source: 'builtin-nse', segment: 'FO', fetchedAt: null };
     }
     st.pcrHistory = st.pcrHistory && typeof st.pcrHistory === 'object' ? st.pcrHistory : {};
+    if (!st.paper || typeof st.paper !== 'object') {
+      st.paper = { capital: 100000, slippage: true, open: [], closed: [] };
+    }
+    st.paper.capital = Number(st.paper.capital) > 0 ? Number(st.paper.capital) : 100000;
+    st.paper.slippage = st.paper.slippage !== false;
+    st.paper.open = Array.isArray(st.paper.open) ? st.paper.open : [];
+    st.paper.closed = Array.isArray(st.paper.closed) ? st.paper.closed : [];
+    if (!st.bots || typeof st.bots !== 'object') {
+      st.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true }, open: {}, closed: [] };
+    }
+    st.bots.capital = Number(st.bots.capital) > 0 ? Number(st.bots.capital) : 50000;
+    st.bots.enabled = st.bots.enabled && typeof st.bots.enabled === 'object' ? st.bots.enabled : { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true };
+    st.bots.open = st.bots.open && typeof st.bots.open === 'object' ? st.bots.open : {};
+    st.bots.closed = Array.isArray(st.bots.closed) ? st.bots.closed : [];
     if (!st.holidaysMeta || typeof st.holidaysMeta !== 'object') {
       st.holidaysMeta = { source: 'manual', segment: 'FO', fetchedAt: null };
     }
@@ -531,7 +545,7 @@
         if (parsed && Array.isArray(parsed.trades)) return ensureStateShape(parsed);
       }
     } catch (e) {}
-    const demo = buildDemoState();
+    const demo = ensureStateShape(buildDemoState());
     try { localStorage.setItem(STORE_KEY, JSON.stringify(demo)); } catch (e) {}
     return demo;
   }
@@ -654,6 +668,8 @@
       }));
     });
     putSharded(entries, shards, 'tk_pcr_history', JSON.stringify(pcrSlim));
+    if (st.paper) putSharded(entries, shards, 'tk_paper', JSON.stringify(st.paper));
+    if (st.bots) putSharded(entries, shards, 'tk_bots', JSON.stringify(st.bots));
 
     const tMonths = {};
     (st.trades || []).forEach(t => {
@@ -691,6 +707,14 @@
     const pcrRaw = getSharded(data, shards, 'tk_pcr_history');
     if (pcrRaw) {
       try { meta.pcrHistory = JSON.parse(pcrRaw); } catch (e) {}
+    }
+    const paperRaw = getSharded(data, shards, 'tk_paper');
+    if (paperRaw) {
+      try { meta.paper = JSON.parse(paperRaw); } catch (e) {}
+    }
+    const botsRaw = getSharded(data, shards, 'tk_bots');
+    if (botsRaw) {
+      try { meta.bots = JSON.parse(botsRaw); } catch (e) {}
     }
     const trades = [], ruleLogs = {};
     const manifest = data.tk_months ? (typeof data.tk_months === 'string' ? JSON.parse(data.tk_months) : data.tk_months) : null;
@@ -2000,6 +2024,7 @@
         <div><kbd>5</kbd><span>Insights &amp; Edge</span></div>
         <div><kbd>R</kbd><span>Refresh active live feed (Pulse / Movers)</span></div>
         <div><kbd>N</kbd><span>Log New Trade</span></div>
+        <div><kbd>P</kbd><span>Paper Trading Desk</span></div>
         <div><kbd>G</kbd><span>Pre-Trade "Should I Buy?" Gate</span></div>
         <div><kbd>C</kbd><span>Position Size &amp; Risk Calculator</span></div>
         <div><kbd>T</kbd><span>Toggle Dark / Light Theme</span></div>
@@ -2014,7 +2039,8 @@
     const deskItems = [
       { id: 'home', label: 'Overview', ico: 'fa-house', col: 'accent' },
       { id: 'market', label: 'Market Pulse', ico: 'fa-wave-square', col: 'amber', badge: mktOpen ? 'LIVE' : 'PCR', hot: mktOpen },
-      { id: 'movers', label: 'Index Movers', ico: 'fa-scale-balanced', col: 'sky', badge: '50', hot: false }
+      { id: 'movers', label: 'Index Movers', ico: 'fa-scale-balanced', col: 'sky', badge: '50', hot: false },
+      { id: 'paper', label: 'Paper Trading', ico: 'fa-flask', col: 'emerald', badge: (function(){var n=(state.paper&&state.paper.open||[]).length;return n?n+' open':'SIM';})(), hot: (state.paper&&state.paper.open||[]).length > 0 }
     ];
     const perfItems = [
       { id: 'calendar', label: 'P&L Calendar', ico: 'fa-calendar-days', col: 'win' },
@@ -2059,11 +2085,11 @@
   function syncBnav() {
     document.querySelectorAll('#bnav .bn[data-v]').forEach(b => {
       const v = b.getAttribute('data-v');
-      b.classList.toggle('active', v === ui.view || (v === 'more' && ['calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
+      b.classList.toggle('active', v === ui.view || (v === 'more' && ['paper', 'calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
     });
   }
   function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
-  const VALID_VIEWS = ['home', 'market', 'movers', 'calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'];
+  const VALID_VIEWS = ['home', 'market', 'movers', 'paper', 'calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'];
   function getRouteFromHash() {
     try {
       const h = String(window.location.hash || '').replace(/^#\/?/, '').trim();
@@ -2100,6 +2126,7 @@
     if (view === 'home') renderHome(root);
     else if (view === 'market') { if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY'); renderMarketPulse(root); }
     else if (view === 'movers') { if (!ui.movers.data) ui.movers.data = loadMvCache(ui.movers.index || 'NIFTY'); renderIndexMovers(root); }
+    else if (view === 'paper') renderPaperDesk(root);
     else if (view === 'calendar') renderCalendar(root);
     else if (view === 'analytics') renderAnalytics(root);
     else if (view === 'import') renderImport(root);
@@ -2598,6 +2625,8 @@
       }
       ui.market.lastAutoSlot = res.slot || '';
       updateLiveDocTitle();
+      markPaperPositionsFromPulse(res);
+      runTradingBots(res, false);
       if (!silent) toast(`${res.underlying} Pulse updated (${res.slot})!`, 'win');
       return true;
     } catch (e) {
@@ -3615,6 +3644,10 @@
               <div><span>Spot SL Level</span><b class="tabular txt-amber">${tk.spotSl ? tk.spotSl.toLocaleString('en-IN') : 'Key Swing'}</b></div>
               <div><span>Target 1 / T2</span><b class="tabular txt-win">₹${tk.bestPick.t1} / ₹${tk.bestPick.t2}</b></div>
               <div><span>Max Safe Lots</span><b class="tabular">${tk.bestPick.maxLots} lot${tk.bestPick.maxLots === 1 ? '' : 's'}</b></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <button type="button" class="btn sm prim" onclick="TK.openPaperWithPreset('${esc(mp.underlying)}',${tk.bestPick.strike},'${tk.bestPick.type}',${tk.bestPick.entry},${tk.bestPick.sl},${tk.bestPick.t1})"><i class="fas fa-flask"></i> Paper Buy ${tk.bestPick.strike} ${tk.bestPick.type}</button>
+              <button type="button" class="btn sm" onclick="TK.openTradeGateModal('${tk.bestPick.type}',1)"><i class="fas fa-shield-halved txt-amber"></i> Check Trade Gate</button>
             </div>` : ''}
             <div class="at-checks">${tk.checks.map(c => `<span class="at-chk ${c.state}"><i class="fas ${c.state === 'ok' ? 'fa-circle-check' : c.state === 'bad' ? 'fa-circle-xmark' : 'fa-circle-minus'}"></i> ${esc(c.name)}</span>`).join('')}</div>
             <div class="txt-dim" style="font-size:.64rem;margin-top:8px">Analyst desk model from live Kotak Neo data — rule-based confluence, NOT SEBI-registered investment advice. Always honor your stop-loss.</div>
@@ -3698,7 +3731,10 @@
                     <div><span>Target 2 (1:2.5)</span><b class="tabular txt-win">₹${pk.t2}</b></div>
                   </div>
                   <div class="txt-dim" style="font-size:.67rem;margin:6px 0">Max lots for daily risk cap: <b>${pk.maxLots} lot${pk.maxLots === 1 ? '' : 's'}</b> (${pk.maxLots * pk.lot} qty) · OI Δ: ${fmtOI(pk.oiChg)}</div>
-                  <button type="button" class="btn sm" style="width:100%;justify-content:center" onclick="TK.prefillSuggestedTrade('${esc(mp.underlying)}',${pk.strike},'${pk.type}',${pk.entry},${pk.lot},${pk.sl},${pk.t1})"><i class="fas fa-plus"></i> Log This Setup</button>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn sm prim" style="flex:1;justify-content:center" onclick="TK.openPaperWithPreset('${esc(mp.underlying)}',${pk.strike},'${pk.type}',${pk.entry},${pk.sl},${pk.t1})"><i class="fas fa-flask"></i> Paper Buy</button>
+                    <button type="button" class="btn sm" style="flex:1;justify-content:center" onclick="TK.prefillSuggestedTrade('${esc(mp.underlying)}',${pk.strike},'${pk.type}',${pk.entry},${pk.lot},${pk.sl},${pk.t1})"><i class="fas fa-plus"></i> Log Real</button>
+                  </div>
                 </div>`).join('')}
               </div>
             ` : ''}
@@ -4278,6 +4314,794 @@
     if (mv) {
       const _mvTab = ui.movers.tab || 'pd';
       if (_mvTab === 'charts') { drawMoversCharts(mv, trend, sec); calcBreakoutPreview(); }
+    }
+  }
+
+  /* ===================== PAPER TRADING DESK (LIVE KOTAK LTP, ZERO REAL-MONEY RISK) ===================== */
+  function getLiveOptionLtp(underlying, strike, optType) {
+    const mp = loadMpCache(underlying || 'NIFTY');
+    const oc = mp && mp.optionChain;
+    if (!oc || !Array.isArray(oc.chain)) return 0;
+    const row = oc.chain.find(r => Number(r.strike) === Number(strike));
+    if (!row) return 0;
+    const leg = optType === 'PE' ? row.pe : row.ce;
+    return leg && Number(leg.ltp) > 0 ? round2(Number(leg.ltp)) : 0;
+  }
+  function getPaperStats() {
+    const pp = state.paper || { capital: 100000, open: [], closed: [] };
+    const deployed = round2((pp.open || []).reduce((s, p) => s + (p.entry * p.qty), 0));
+    const openMtm = round2((pp.open || []).reduce((s, p) => s + (((p.ltp || p.entry) - p.entry) * p.qty), 0));
+    const realized = round2((pp.closed || []).reduce((s, t) => s + (Number(t.pnl) || 0), 0));
+    const today = localDay();
+    const todayRealized = round2((pp.closed || []).filter(t => t.date === today).reduce((s, t) => s + (Number(t.pnl) || 0), 0));
+    const charges = round2((pp.closed || []).reduce((s, t) => s + (Number(t.charges) || 0), 0));
+    const wins = (pp.closed || []).filter(t => (t.pnl || 0) > 0).length;
+    const totalClosed = (pp.closed || []).length;
+    const wr = totalClosed ? Math.round((wins / totalClosed) * 100) : 0;
+    const cash = round2((Number(pp.capital) || 100000) + realized - deployed);
+    const equity = round2(cash + deployed + openMtm);
+    return { capital: Number(pp.capital) || 100000, deployed, openMtm, realized, todayRealized, charges, wins, totalClosed, wr, cash, equity };
+  }
+  function closePaperPositionInternal(id, exitPrice, reason) {
+    const idx = (state.paper.open || []).findIndex(p => p.id === id);
+    if (idx < 0) return null;
+    const pos = state.paper.open[idx];
+    const slip = state.paper.slippage ? Math.max(0.25, round2(exitPrice * 0.005)) : 0;
+    const fillExit = round2(Math.max(0.05, exitPrice - slip));
+    const gross = round2((fillExit - pos.entry) * pos.qty);
+    const chgExit = estimateFnOCharges('SELL', pos.qty, fillExit);
+    const totChg = round2((pos.entryCharges || 0) + chgExit);
+    const netPnl = round2(gross - totChg);
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const rec = {
+      id: 'pc_' + Date.now() + '_' + Math.floor(Math.random() * 999),
+      date: localDay(ist),
+      time: pos.time,
+      exitTime: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
+      underlying: pos.underlying,
+      symbol: pos.symbol,
+      strike: pos.strike,
+      optType: pos.optType,
+      qty: pos.qty,
+      lots: pos.lots,
+      entry: pos.entry,
+      exit: fillExit,
+      gross,
+      charges: totChg,
+      pnl: netPnl,
+      reason: reason || 'Manual Exit',
+      note: pos.note || ''
+    };
+    state.paper.open.splice(idx, 1);
+    state.paper.closed.unshift(rec);
+    saveState();
+    return rec;
+  }
+  function markPaperPositionsFromPulse(mp) {
+    if (!state.paper || !Array.isArray(state.paper.open) || !state.paper.open.length || !mp || !mp.optionChain) return;
+    let changed = false;
+    const toAutoClose = [];
+    state.paper.open.forEach(p => {
+      if (p.underlying !== mp.underlying) return;
+      const ltp = getLiveOptionLtp(p.underlying, p.strike, p.optType);
+      if (!ltp) return;
+      if (p.ltp !== ltp) { p.ltp = ltp; p.mtmAt = new Date().toISOString(); changed = true; }
+      if (p.sl && p.sl > 0 && ltp <= p.sl) toAutoClose.push({ id: p.id, price: ltp, reason: `Auto SL Hit (₹${p.sl})` });
+      else if (p.target && p.target > 0 && ltp >= p.target) toAutoClose.push({ id: p.id, price: ltp, reason: `Auto Target Hit (₹${p.target})` });
+    });
+    toAutoClose.forEach(ac => {
+      const rec = closePaperPositionInternal(ac.id, ac.price, ac.reason);
+      if (rec) {
+        if (rec.pnl > 0) { fireConfetti(); playDeskChime('bull'); toast(`Paper ${ac.reason}: ${rec.symbol} ${fmtINR(rec.pnl, true)}`, 'win'); }
+        else { playDeskChime('bear'); toast(`Paper ${ac.reason}: ${rec.symbol} ${fmtINR(rec.pnl, true)}`, 'loss'); }
+      }
+    });
+    if (changed && !toAutoClose.length) saveState(null, true);
+    if (ui.view === 'paper' && (changed || toAutoClose.length)) renderPaperDesk(document.getElementById('viewRoot'));
+  }
+  function openPaperWithPreset(underlying, strike, optType, entry, sl, target) {
+    ui.paperPreset = { underlying: underlying || 'NIFTY', strike: Number(strike) || 0, optType: optType === 'PE' ? 'PE' : 'CE', entry: Number(entry) || 0, sl: Number(sl) || 0, target: Number(target) || 0 };
+    ui.paperTab = 'manual';
+    nav('paper');
+  }
+  function placePaperOrder() {
+    if (!state.paper || typeof state.paper !== 'object') state.paper = { capital: 100000, slippage: true, open: [], closed: [] };
+    const u = document.getElementById('pp_u').value;
+    const strike = Number(document.getElementById('pp_strike').value);
+    const optType = document.getElementById('pp_opt').value === 'PE' ? 'PE' : 'CE';
+    const lots = Math.max(1, Math.floor(Number(document.getElementById('pp_lots').value) || 1));
+    const lotSz = u === 'BANKNIFTY' ? 30 : Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+    const qty = lots * lotSz;
+    const rawPrice = Number(document.getElementById('pp_price').value);
+    const sl = Number(document.getElementById('pp_sl').value) || 0;
+    const target = Number(document.getElementById('pp_tgt').value) || 0;
+    const note = (document.getElementById('pp_note').value || '').trim();
+    if (!strike || !rawPrice || rawPrice <= 0) { toast('Enter a valid strike and live option premium!', 'loss'); return; }
+    const slip = state.paper.slippage ? Math.max(0.25, round2(rawPrice * 0.005)) : 0;
+    const fillEntry = round2(rawPrice + slip);
+    const cost = round2(fillEntry * qty);
+    const stats = getPaperStats();
+    if (cost > stats.cash) {
+      toast(`Insufficient paper cash! Need ${fmtINR(cost)}, available ${fmtINR(stats.cash)}.`, 'loss');
+      return;
+    }
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const pos = {
+      id: 'po_' + Date.now() + '_' + Math.floor(Math.random() * 999),
+      date: localDay(ist),
+      time: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
+      underlying: u,
+      strike,
+      optType,
+      symbol: `${u} ${strike} ${optType}`,
+      lots, lotSz, qty,
+      entry: fillEntry,
+      ltp: rawPrice,
+      sl: sl > 0 ? round2(sl) : 0,
+      target: target > 0 ? round2(target) : 0,
+      entryCharges: estimateFnOCharges('BUY', qty, fillEntry),
+      note
+    };
+    state.paper.open.push(pos);
+    ui.paperPreset = null;
+    saveState();
+    playDeskChime('bull');
+    toast(`Paper BUY filled: ${pos.symbol} × ${qty} @ ₹${fillEntry}${slip ? ` (incl. ₹${slip} slip)` : ''}`, 'win');
+    renderRail();
+    renderPaperDesk(document.getElementById('viewRoot'));
+  }
+  /* ===================== 5-BOT NIFTY OPTION-BUYING PAPER ARENA (₹50K EACH) ===================== */
+  const BOT_DEFS = [
+    { id: 'pcr_trend', name: 'PCR + OI Trend', ico: 'fa-wave-square', col: 'amber', slPct: 0.22, tgtPct: 0.40, strikeMode: 'ATM', rule: 'PCR ≥ 1.15 + Net OI↑ + ΔPCR↑ (CE) or PCR ≤ 0.85 + OI↓ (PE)' },
+    { id: 'hw_flip', name: 'Heavyweight Flip', ico: 'fa-right-left', col: 'sky', slPct: 0.20, tgtPct: 0.35, strikeMode: 'ATM', rule: 'Top 10 Bear→Bull flip (+4p swing) for CE, or Bull→Bear (-4p) for PE' },
+    { id: 'vol_mom', name: 'Volume Momentum', ico: 'fa-chart-column', col: 'emerald', slPct: 0.25, tgtPct: 0.45, strikeMode: 'ATM', rule: '50-stock BUY_SIGNAL (≥58% buy turnover) for CE, SELL_SIGNAL for PE' },
+    { id: 'trap_fade', name: 'Trap Reversal Fade', ico: 'fa-bolt', col: 'pink', slPct: 0.20, tgtPct: 0.50, strikeMode: 'ATM', rule: 'Buys PE on Distribution Trap / CE on Dip Absorption' },
+    { id: 'consensus', name: 'Analyst Sniper', ico: 'fa-crosshairs', col: 'accent', slPct: 0.25, tgtPct: 0.60, strikeMode: 'ITM1', rule: 'High-conviction only: Analyst Ticket Conf ≥ 60 & range < 85% spent' }
+  ];
+  function ensureBotsState() {
+    if (!state.bots || typeof state.bots !== 'object') {
+      state.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true }, open: {}, closed: [] };
+    }
+    state.bots.capital = Number(state.bots.capital) > 0 ? Number(state.bots.capital) : 50000;
+    state.bots.enabled = state.bots.enabled || {};
+    state.bots.open = state.bots.open || {};
+    state.bots.closed = Array.isArray(state.bots.closed) ? state.bots.closed : [];
+    return state.bots;
+  }
+  function pickBotStrike(oc, side, mode) {
+    if (!oc || !Array.isArray(oc.chain) || !oc.chain.length) return null;
+    const step = oc.strikeStep || 50;
+    const targetStrike = mode === 'ITM1' ? (side === 'CE' ? oc.atmStrike - step : oc.atmStrike + step) : oc.atmStrike;
+    let row = oc.chain.find(r => Number(r.strike) === Number(targetStrike));
+    if (!row) row = oc.chain.find(r => Number(r.strike) === Number(oc.atmStrike));
+    if (!row) return null;
+    const leg = side === 'PE' ? row.pe : row.ce;
+    if (!leg || !(Number(leg.ltp) > 0)) return null;
+    return { strike: row.strike, ltp: round2(Number(leg.ltp)) };
+  }
+  function evalBotSignal(botId, mp, hist, mv, hwFlips, ticket) {
+    const oc = mp && mp.optionChain;
+    if (!oc) return null;
+    const prev = hist && hist.length >= 2 ? hist[hist.length - 2] : null;
+    const d15 = prev ? round2(oc.pcrOi - prev.pcrOi) : 0;
+    const spot = mp.spot || {};
+    const dSpot15 = (prev && prev.spot) ? round2((spot.ltp || 0) - prev.spot) : 0;
+    const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+
+    if (botId === 'pcr_trend') {
+      if (oc.pcrOi >= 1.15 && (oc.netOiDiff || 0) > 100000 && d15 >= 0.02 && !(dSpot15 > 15 && d15 < -0.04)) {
+        return { side: 'CE', why: `PCR ${oc.pcrOi.toFixed(2)} (Δ+${d15.toFixed(2)}), OI ${fmtOI(oc.netOiDiff)}` };
+      }
+      if (oc.pcrOi <= 0.85 && (oc.netOiDiff || 0) < -100000 && d15 <= -0.02 && !(dSpot15 < -15 && d15 > 0.04)) {
+        return { side: 'PE', why: `PCR ${oc.pcrOi.toFixed(2)} (Δ${d15.toFixed(2)}), OI ${fmtOI(oc.netOiDiff)}` };
+      }
+    } else if (botId === 'hw_flip') {
+      if (hwFlips && hwFlips.hasBaseline) {
+        if (hwFlips.bullFlips >= 1 && hwFlips.swingPts >= 4) return { side: 'CE', why: `${hwFlips.bullFlips} Bear→Bull flip (+${hwFlips.swingPts.toFixed(1)}p)` };
+        if (hwFlips.bearFlips >= 1 && hwFlips.swingPts <= -4) return { side: 'PE', why: `${hwFlips.bearFlips} Bull→Bear flip (${hwFlips.swingPts.toFixed(1)}p)` };
+      }
+    } else if (botId === 'vol_mom') {
+      if (vf) {
+        if (vf.signal === 'BUY_SIGNAL') return { side: 'CE', why: `Buy Vol ${vf.buyPressurePct}% (₹${vf.buyTurnoverCr.toFixed(0)}Cr)` };
+        if (vf.signal === 'SELL_SIGNAL') return { side: 'PE', why: `Sell Vol ${vf.sellPressurePct}% (₹${vf.sellTurnoverCr.toFixed(0)}Cr)` };
+      }
+    } else if (botId === 'trap_fade') {
+      if ((dSpot15 > 15 && d15 < -0.04) || (vf && vf.signal === 'DISTRIBUTION')) {
+        return { side: 'PE', why: 'Bearish Trap / Distribution detected' };
+      }
+      if ((dSpot15 < -15 && d15 > 0.04) || (vf && vf.signal === 'ABSORPTION')) {
+        return { side: 'CE', why: 'Dip Absorption / Put Bounce detected' };
+      }
+    } else if (botId === 'consensus') {
+      if (ticket && (ticket.action === 'CE' || ticket.action === 'PE') && ticket.conf >= 60 && (ticket.rangeUsed || 0) < 85) {
+        return { side: ticket.action, why: `${ticket.setup} (Conf ${ticket.conf}/100)` };
+      }
+    }
+    return null;
+  }
+  function closeBotPosition(botId, exitPrice, reason) {
+    const bots = ensureBotsState();
+    const pos = bots.open[botId];
+    if (!pos) return null;
+    const slip = Math.max(0.25, round2(exitPrice * 0.005));
+    const fillExit = round2(Math.max(0.05, exitPrice - slip));
+    const gross = round2((fillExit - pos.entry) * pos.qty);
+    const chgExit = estimateFnOCharges('SELL', pos.qty, fillExit);
+    const totChg = round2((pos.entryCharges || 0) + chgExit);
+    const netPnl = round2(gross - totChg);
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const rec = {
+      id: 'bt_' + botId + '_' + Date.now(),
+      botId, botName: pos.botName,
+      date: pos.date || localDay(ist),
+      time: pos.time,
+      exitTime: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
+      symbol: pos.symbol, optType: pos.optType, qty: pos.qty,
+      entry: pos.entry, exit: fillExit, charges: totChg, pnl: netPnl,
+      reason: reason || 'Bot Exit', why: pos.why || ''
+    };
+    delete bots.open[botId];
+    bots.closed.unshift(rec);
+    if (bots.closed.length > 200) bots.closed = bots.closed.slice(0, 200);
+    return rec;
+  }
+  function runTradingBots(mpArg, ignoreClock) {
+    const bots = ensureBotsState();
+    const mp = mpArg || loadMpCache('NIFTY');
+    if (!mp || !mp.optionChain) return { entered: 0, exited: 0, updated: 0 };
+    if (mp.underlying && mp.underlying !== 'NIFTY') return { entered: 0, exited: 0, updated: 0 }; // Fair NIFTY-only benchmark!
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const istMins = ist.getHours() * 60 + ist.getMinutes();
+    const today = localDay(ist);
+    const inEntryWindow = ignoreClock || (ist.getDay() >= 1 && ist.getDay() <= 5 && !isHoliday(today) && istMins >= (9 * 60 + 20) && istMins <= (15 * 60 + 10));
+    const eodSquareOff = !ignoreClock && istMins >= (15 * 60 + 20);
+    const oc = mp.optionChain;
+    const hist = (state.pcrHistory && (state.pcrHistory['NIFTY_' + today] || state.pcrHistory[today])) || mp.history || [];
+    const mv = loadMvCache('NIFTY');
+    const hwFlips = mv ? detectHeavyweightFlips('NIFTY', mv) : null;
+    const ticket = buildAnalystCallTicket(mp, hist);
+    const lotSz = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+
+    let entered = 0, exited = 0, updated = 0;
+    BOT_DEFS.forEach(def => {
+      // 1) Mark & auto-exit any open position for this bot first
+      const op = bots.open[def.id];
+      if (op) {
+        const ltp = getLiveOptionLtp('NIFTY', op.strike, op.optType) || op.ltp;
+        if (ltp !== op.ltp) { op.ltp = ltp; updated++; }
+        if (eodSquareOff) {
+          closeBotPosition(def.id, ltp, 'EOD Square-Off 15:20'); exited++;
+        } else if (op.sl > 0 && ltp <= op.sl) {
+          closeBotPosition(def.id, ltp, `Auto SL (-${Math.round(def.slPct * 100)}%)`); exited++;
+        } else if (op.target > 0 && ltp >= op.target) {
+          closeBotPosition(def.id, ltp, `Auto Target (+${Math.round(def.tgtPct * 100)}%)`); exited++;
+        }
+        return;
+      }
+      // 2) Check new entry if enabled, inside window, and < 3 trades today
+      if (!bots.enabled[def.id] || !inEntryWindow) return;
+      const todayCnt = bots.closed.filter(t => t.botId === def.id && t.date === today).length;
+      if (todayCnt >= 3) return;
+      const sig = evalBotSignal(def.id, mp, hist, mv, hwFlips, ticket);
+      if (!sig) return;
+      const pick = pickBotStrike(oc, sig.side, def.strikeMode);
+      if (!pick) return;
+      const slip = Math.max(0.25, round2(pick.ltp * 0.005));
+      const fillEntry = round2(pick.ltp + slip);
+      const qty = lotSz; // Fair fixed 1-lot per bot!
+      const realized = bots.closed.filter(t => t.botId === def.id).reduce((s, t) => s + t.pnl, 0);
+      const cash = bots.capital + realized;
+      if (fillEntry * qty > cash) return; // Respect ₹50K capital limit!
+      bots.open[def.id] = {
+        botId: def.id, botName: def.name,
+        date: today, time: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
+        strike: pick.strike, optType: sig.side,
+        symbol: `NIFTY ${pick.strike} ${sig.side}`,
+        qty, entry: fillEntry, ltp: pick.ltp,
+        sl: round2(fillEntry * (1 - def.slPct)),
+        target: round2(fillEntry * (1 + def.tgtPct)),
+        entryCharges: estimateFnOCharges('BUY', qty, fillEntry),
+        why: sig.why
+      };
+      entered++;
+    });
+    if (entered || exited || updated) saveState(null, !(entered || exited));
+    return { entered, exited, updated };
+  }
+  function getBotLeaderboard() {
+    const bots = ensureBotsState();
+    const rows = BOT_DEFS.map(def => {
+      const closed = bots.closed.filter(t => t.botId === def.id);
+      const op = bots.open[def.id] || null;
+      const realized = round2(closed.reduce((s, t) => s + t.pnl, 0));
+      const openMtm = op ? round2(((op.ltp || op.entry) - op.entry) * op.qty) : 0;
+      const totalPnl = round2(realized + openMtm);
+      const wins = closed.filter(t => t.pnl > 0).length;
+      const fees = round2(closed.reduce((s, t) => s + (t.charges || 0), 0));
+      return {
+        id: def.id, name: def.name, ico: def.ico, col: def.col, rule: def.rule,
+        enabled: !!bots.enabled[def.id], isBot: true,
+        trades: closed.length, wins, wr: closed.length ? Math.round((wins / closed.length) * 100) : 0,
+        openPos: op, openMtm, realized, net: totalPnl, fees,
+        roiPct: round2((totalPnl / bots.capital) * 100),
+        equity: round2(bots.capital + totalPnl)
+      };
+    });
+    // Benchmark: YOU (Manual Paper Trading)
+    const ps = getPaperStats();
+    rows.push({
+      id: 'you_paper', name: 'YOU (Manual Paper)', ico: 'fa-user', col: 'win', rule: 'Your manual Paper Desk trades',
+      enabled: true, isBot: false, isYou: true,
+      trades: ps.totalClosed, wins: ps.wins, wr: ps.wr,
+      openPos: null, openMtm: ps.openMtm, realized: ps.realized, net: round2(ps.realized + ps.openMtm), fees: ps.charges,
+      roiPct: round2(((ps.realized + ps.openMtm) / Math.max(1, ps.capital)) * 100),
+      equity: ps.equity
+    });
+    // Benchmark: YOU (Real Journal)
+    const rs = calcStats(state.trades || []);
+    const refCap = (state.settings && state.settings.defaultCapital) || 50000;
+    if (rs.n > 0) {
+      rows.push({
+        id: 'you_real', name: 'YOU (Real Trades)', ico: 'fa-crown', col: 'amber', rule: 'Your actual TradeKeep journal P&L',
+        enabled: true, isBot: false, isYou: true,
+        trades: rs.n, wins: Math.round((rs.wr / 100) * rs.n), wr: Math.round(rs.wr),
+        openPos: null, openMtm: 0, realized: rs.net, net: rs.net, fees: rs.charges,
+        roiPct: round2((rs.net / Math.max(1, refCap)) * 100),
+        equity: round2(refCap + rs.net)
+      });
+    }
+    return rows.sort((a, b) => b.net - a.net);
+  }
+  function drawBotLeaderChart(rows) {
+    const el = document.getElementById('botLeaderChart');
+    if (!el || typeof Chart === 'undefined' || !rows.length) return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+    ui.charts.botLb = new Chart(el.getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: rows.map(r => r.name),
+        datasets: [{
+          label: 'Net P&L (₹)',
+          data: rows.map(r => r.net),
+          backgroundColor: rows.map(r => r.isYou ? 'rgba(245,158,11,.88)' : (r.net >= 0 ? 'rgba(16,185,129,.78)' : 'rgba(239,68,68,.78)')),
+          borderRadius: 6
+        }]
+      },
+      options: {
+        indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => fmtINR(c.parsed.x, true) } } },
+        scales: { x: { grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtShortINR(v) } }, y: { grid: { display: false }, ticks: { color: tickC, font: { size: 11, weight: '600' } } } }
+      }
+    });
+  }
+  function getReplayableDates() {
+    const store = state.pcrHistory || {};
+    const seen = {};
+    Object.keys(store).forEach(k => {
+      const m = k.match(/^NIFTY_(\d{4}-\d{2}-\d{2})$/);
+      if (m && Array.isArray(store[k]) && store[k].length >= 2) seen[m[1]] = store[k];
+      else if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Array.isArray(store[k]) && store[k].length >= 2 && !seen[k]) seen[k] = store[k];
+    });
+    return Object.keys(seen).sort().reverse().map(d => ({ date: d, hist: seen[d].slice().sort((a, b) => a.slot.localeCompare(b.slot)) }));
+  }
+
+  function runBotDayReplay(dateArg) {
+    const dates = getReplayableDates();
+    const chosen = dates.find(d => d.date === dateArg) || dates[0];
+    if (!chosen || chosen.hist.length < 2) return null;
+    const date = chosen.date;
+    const hist = chosen.hist;
+    const lotSz = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+    const cap = ensureBotsState().capital || 50000;
+    const isExp = isExpiryDay(date);
+    const thetaPer15m = isExp ? 0.85 : 0.35; // Realistic 15m theta decay proxy (₹/option)
+
+    // Optional Intraday Trend & Heavyweight snapshots for that exact day
+    let mvTrend = [], hwHist = [];
+    try { mvTrend = (JSON.parse(localStorage.getItem(MV_TREND_KEY) || '{}'))['NIFTY_' + date] || []; } catch (e) {}
+    try { hwHist = (JSON.parse(localStorage.getItem(HW_HIST_KEY) || '{}'))['NIFTY_' + date] || []; } catch (e) {}
+
+    const findNearest = (arr, slotStr) => {
+      if (!arr || !arr.length) return null;
+      const tM = parseTimeMins(slotStr);
+      if (tM == null) return null;
+      let best = null, bestD = 9999;
+      arr.forEach(x => {
+        const xm = parseTimeMins(x.t || '');
+        if (xm == null) return;
+        const d = Math.abs(xm - tM);
+        if (d <= 20 && d < bestD) { bestD = d; best = x; }
+      });
+      return best;
+    };
+
+    const botState = {};
+    BOT_DEFS.forEach(d => {
+      botState[d.id] = { def: d, open: null, closed: [], equityCurve: [cap], equity: cap, fees: 0, peak: cap, maxDD: 0 };
+    });
+
+    const labels = hist.map(h => h.slot);
+    for (let i = 0; i < hist.length; i++) {
+      const cur = hist[i];
+      const prev = i > 0 ? hist[i - 1] : null;
+      const spot = Number(cur.spot) || 0;
+      if (!spot) continue;
+      const d15 = prev ? round2((cur.pcrOi || 0) - (prev.pcrOi || 0)) : 0;
+      const dSpot = prev && prev.spot ? round2(spot - prev.spot) : 0;
+      const strad = Number(cur.atmStraddle) > 0 ? Number(cur.atmStraddle) : 180;
+      const atmStep = 50;
+      const atmStrike = Math.round(spot / atmStep) * atmStep;
+      const trPt = findNearest(mvTrend, cur.slot);
+      const buyPct = trPt ? Number(trPt.buyPct || 50) : null;
+      const hwPt = findNearest(hwHist, cur.slot);
+      const hwPrev = i > 0 ? findNearest(hwHist, hist[i - 1].slot) : null;
+      const isLast = (i === hist.length - 1);
+
+      // Compute pseudo heavyweight flip delta for this bar if snapshots exist
+      let hwBullFlip = 0, hwBearFlip = 0, hwSwing = 0;
+      if (hwPt && hwPrev && hwPt.map && hwPrev.map) {
+        Object.keys(hwPt.map).forEach(sym => {
+          const c = hwPt.map[sym], p = hwPrev.map[sym];
+          if (!c || !p) return;
+          hwSwing += (c.pts - p.pts);
+          if (p.p < -0.05 && c.p > 0.05) hwBullFlip++;
+          else if (p.p > 0.05 && c.p < -0.05) hwBearFlip++;
+        });
+      }
+
+      // Build consensus score for Analyst Sniper
+      let cBull = 0, cBear = 0;
+      if (cur.pcrOi >= 1.15) cBull++; else if (cur.pcrOi <= 0.85) cBear++;
+      if (d15 >= 0.04) cBull++; else if (d15 <= -0.04) cBear++;
+      if ((cur.netOiDiff || 0) > 100000) cBull++; else if ((cur.netOiDiff || 0) < -100000) cBear++;
+      if (dSpot > 10) cBull++; else if (dSpot < -10) cBear++;
+      if (buyPct != null) { if (buyPct >= 58) cBull++; else if (buyPct <= 42) cBear++; }
+
+      BOT_DEFS.forEach(def => {
+        const bs = botState[def.id];
+        const delta = def.strikeMode === 'ITM1' ? 0.62 : 0.50;
+
+        // 1) Update / auto-close open trade using Delta-Theta pricing proxy
+        if (bs.open) {
+          const op = bs.open;
+          const move = op.side === 'CE' ? (spot - op.entrySpot) : (op.entrySpot - spot);
+          const barsHeld = i - op.entryIdx;
+          const estLtp = Math.max(0.5, round2(op.entryRaw + move * delta - barsHeld * thetaPer15m));
+          let exitReason = '';
+          if (estLtp <= op.sl) exitReason = `SL (-${Math.round(def.slPct * 100)}%)`;
+          else if (estLtp >= op.target) exitReason = `Target (+${Math.round(def.tgtPct * 100)}%)`;
+          else if (isLast || cur.slot >= '15:15') exitReason = 'EOD Close';
+
+          if (exitReason) {
+            const slip = Math.max(0.25, round2(estLtp * 0.005));
+            const fillExit = Math.max(0.05, round2(estLtp - slip));
+            const gross = round2((fillExit - op.entry) * op.qty);
+            const chg = round2(op.entryCharges + estimateFnOCharges('SELL', op.qty, fillExit));
+            const pnl = round2(gross - chg);
+            bs.equity = round2(bs.equity + pnl);
+            bs.fees = round2(bs.fees + chg);
+            bs.closed.push({
+              botId: def.id, botName: def.name, time: op.time, exitTime: cur.slot,
+              symbol: op.symbol, side: op.side, qty: op.qty, entry: op.entry, exit: fillExit,
+              charges: chg, pnl, reason: exitReason, why: op.why
+            });
+            bs.open = null;
+          } else {
+            const mtm = round2((estLtp - op.entry) * op.qty);
+            bs.equityCurve[i] = round2(bs.equity + mtm);
+            return;
+          }
+        }
+
+        // 2) Check new entry (max 3 trades/day, skip final bar)
+        if (!bs.open && !isLast && cur.slot < '15:15' && bs.closed.length < 3 && i > 0) {
+          let sig = null;
+          if (def.id === 'pcr_trend') {
+            if (cur.pcrOi >= 1.15 && (cur.netOiDiff || 0) > 100000 && d15 >= 0.02 && !(dSpot > 15 && d15 < -0.04)) sig = { side: 'CE', why: `PCR ${cur.pcrOi.toFixed(2)} Δ+${d15.toFixed(2)}` };
+            else if (cur.pcrOi <= 0.85 && (cur.netOiDiff || 0) < -100000 && d15 <= -0.02 && !(dSpot < -15 && d15 > 0.04)) sig = { side: 'PE', why: `PCR ${cur.pcrOi.toFixed(2)} Δ${d15.toFixed(2)}` };
+          } else if (def.id === 'hw_flip') {
+            if (hwBullFlip >= 1 && hwSwing >= 4) sig = { side: 'CE', why: `${hwBullFlip} Bear→Bull flip` };
+            else if (hwBearFlip >= 1 && hwSwing <= -4) sig = { side: 'PE', why: `${hwBearFlip} Bull→Bear flip` };
+            else if (!hwPt && dSpot >= 22 && d15 >= 0.03) sig = { side: 'CE', why: 'Spot impulse proxy (no HW snap)' };
+            else if (!hwPt && dSpot <= -22 && d15 <= -0.03) sig = { side: 'PE', why: 'Spot impulse proxy (no HW snap)' };
+          } else if (def.id === 'vol_mom') {
+            const vp = Number(cur.atmPcrVol || cur.pcrVol || 1);
+            if ((buyPct != null && buyPct >= 58) || (buyPct == null && vp >= 1.25 && dSpot > 0)) sig = { side: 'CE', why: buyPct != null ? `Buy Vol ${buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
+            else if ((buyPct != null && buyPct <= 42) || (buyPct == null && vp <= 0.80 && dSpot < 0)) sig = { side: 'PE', why: buyPct != null ? `Sell Vol ${100 - buyPct}%` : `Vol PCR ${vp.toFixed(2)}` };
+          } else if (def.id === 'trap_fade') {
+            if (dSpot > 15 && d15 < -0.04) sig = { side: 'PE', why: 'Bearish PCR trap' };
+            else if (dSpot < -15 && d15 > 0.04) sig = { side: 'CE', why: 'Support PCR bounce' };
+          } else if (def.id === 'consensus') {
+            if (cBull - cBear >= 3) sig = { side: 'CE', why: `Consensus ${cBull}:${cBear}` };
+            else if (cBear - cBull >= 3) sig = { side: 'PE', why: `Consensus ${cBear}:${cBull}` };
+          }
+
+          if (sig) {
+            const strike = def.strikeMode === 'ITM1' ? (sig.side === 'CE' ? atmStrike - atmStep : atmStrike + atmStep) : atmStrike;
+            const entryRaw = Math.max(15, round2((strad / 2) + (def.strikeMode === 'ITM1' ? 28 : 0)));
+            const slip = Math.max(0.25, round2(entryRaw * 0.005));
+            const fillEntry = round2(entryRaw + slip);
+            if (fillEntry * lotSz <= bs.equity) {
+              bs.open = {
+                time: cur.slot, entryIdx: i, entrySpot: spot,
+                strike, side: sig.side, symbol: `NIFTY ${strike} ${sig.side}`,
+                qty: lotSz, entryRaw, entry: fillEntry,
+                sl: round2(fillEntry * (1 - def.slPct)),
+                target: round2(fillEntry * (1 + def.tgtPct)),
+                entryCharges: estimateFnOCharges('BUY', lotSz, fillEntry),
+                why: sig.why
+              };
+            }
+          }
+        }
+        bs.equityCurve[i] = bs.equity;
+        if (bs.equity > bs.peak) bs.peak = bs.equity;
+        const dd = bs.peak - bs.equity;
+        if (dd > bs.maxDD) bs.maxDD = dd;
+      });
+    }
+
+    const summary = BOT_DEFS.map(def => {
+      const bs = botState[def.id];
+      const net = round2(bs.equity - cap);
+      const wins = bs.closed.filter(t => t.pnl > 0).length;
+      return {
+        id: def.id, name: def.name, ico: def.ico, col: def.col,
+        trades: bs.closed.length, wins, wr: bs.closed.length ? Math.round((wins / bs.closed.length) * 100) : 0,
+        net, roiPct: round2((net / cap) * 100), maxDD: round2(bs.maxDD), fees: bs.fees,
+        curve: bs.equityCurve.map(v => round2(v - cap)), closed: bs.closed
+      };
+    }).sort((a, b) => b.net - a.net);
+
+    const allTrades = summary.reduce((acc, s) => acc.concat(s.closed), []).sort((a, b) => a.time.localeCompare(b.time));
+    const userDayTrades = state.trades.filter(t => t.date === date);
+    const userDayNet = round2(userDayTrades.reduce((s, t) => s + t.pnl, 0));
+    return { date, bars: hist.length, isExp, spotOpen: hist[0].spot, spotClose: hist[hist.length - 1].spot, labels, summary, allTrades, userDayNet, userDayCount: userDayTrades.length, hasMvTrend: mvTrend.length > 0, hasHwHist: hwHist.length > 1 };
+  }
+
+  function drawReplayChart(rep) {
+    const el = document.getElementById('botReplayChart');
+    if (!el || typeof Chart === 'undefined' || !rep) return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+    const colors = { pcr_trend: '#f59e0b', hw_flip: '#06b6d4', vol_mom: '#10b981', trap_fade: '#ec4899', consensus: '#a855f7' };
+    ui.charts.botRep = new Chart(el.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: rep.labels,
+        datasets: rep.summary.map(s => ({
+          label: s.name,
+          data: s.curve,
+          borderColor: colors[s.id] || '#94a3b8',
+          borderWidth: 2.2,
+          tension: 0.22,
+          pointRadius: 2.5,
+          fill: false
+        }))
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: tickC, boxWidth: 11, font: { size: 10 } } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${fmtINR(c.parsed.y, true)}` } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } },
+          y: { grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtShortINR(v) } }
+        }
+      }
+    });
+  }
+
+  function renderBotArenaHTML() {
+    const bots = ensureBotsState();
+    const lb = getBotLeaderboard();
+    const bf = ui.botFilter || 'all';
+    const logs = (bf === 'all' ? bots.closed : bots.closed.filter(t => t.botId === bf)).slice(0, 60);
+    return `
+      <div class="card" style="margin-bottom:16px">
+        <div class="sec-h" style="margin-top:0">
+          <div><h2><i class="fas fa-robot txt-sky"></i> 5-Bot NIFTY Options Arena vs You</h2><div class="txt-dim" style="font-size:.72rem">Each bot starts with <b>${fmtINR(bots.capital)}</b> · Fixed 1 lot · Max 3 trades/day · Same 0.5% slippage + real F&amp;O charges · Strictly paper (₹0 risk).</div></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn sm prim" onclick="TK.runBotsNow(false)"><i class="fas fa-play"></i> Run Bots Now</button>
+            <button type="button" class="btn sm" onclick="TK.runBotsNow(true)" title="Test entry rules even outside 09:20–15:10 IST"><i class="fas fa-vial txt-amber"></i> Test-Run</button>
+            <button type="button" class="btn sm loss-btn" onclick="TK.resetBots()">Reset Bots</button>
+          </div>
+        </div>
+        <div class="chart-box sm" style="margin-bottom:14px"><canvas id="botLeaderChart"></canvas></div>
+        <div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Rank / Trader</th><th style="text-align:right">Equity</th><th style="text-align:right">Net P&amp;L</th><th style="text-align:right">ROI %</th><th style="text-align:right">Win Rate</th><th style="text-align:right">Open MTM</th><th>Status</th><th>Active</th></tr></thead>
+          <tbody>${lb.map((r, i) => `<tr class="${r.isYou ? 'atm-row' : ''}">
+            <td><b>#${i + 1} <i class="fas ${r.ico} txt-${r.col === 'win' ? 'win' : r.col === 'amber' ? 'amber' : 'sky'}"></i> ${esc(r.name)}</b><small class="txt-dim" style="display:block;font-size:.63rem">${esc(r.rule)}</small></td>
+            <td style="text-align:right" class="tabular">${fmtINR(r.equity)}</td>
+            <td style="text-align:right;font-weight:800" class="tabular ${r.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(r.net, true)}</td>
+            <td style="text-align:right" class="tabular ${r.roiPct >= 0 ? 'txt-win' : 'txt-loss'}">${r.roiPct >= 0 ? '+' : ''}${r.roiPct}%</td>
+            <td style="text-align:right" class="tabular">${r.wr}% <small class="txt-dim">(${r.wins}/${r.trades})</small></td>
+            <td style="text-align:right" class="tabular ${r.openMtm > 0 ? 'txt-win' : r.openMtm < 0 ? 'txt-loss' : 'txt-dim'}">${r.openPos || r.openMtm ? fmtINR(r.openMtm, true) : '—'}</td>
+            <td>${r.openPos ? `<span class="tag win" style="font-size:.57rem">${esc(r.openPos.symbol)}</span>` : r.isYou ? '<span class="tag amber" style="font-size:.57rem">BENCHMARK</span>' : '<span class="tag" style="font-size:.57rem">WAITING</span>'}</td>
+            <td>${r.isBot ? `<input type="checkbox" ${r.enabled ? 'checked' : ''} onchange="TK.toggleBot('${r.id}',this.checked)">` : '—'}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="sec-h" style="margin-top:0">
+          <h2>Bot Trade Log (${logs.length})</h2>
+          <div class="chips">${[['all', 'All Bots']].concat(BOT_DEFS.map(d => [d.id, d.name])).map(c => `<button type="button" class="chip ${bf === c[0] ? 'active' : ''}" onclick="TK.setBotFilter('${c[0]}')">${esc(c[1])}</button>`).join('')}</div>
+        </div>
+        ${logs.length ? `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Date / Time</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Exit / Trigger</th></tr></thead>
+          <tbody>${logs.map(t => `<tr>
+            <td class="tabular"><small>${esc(t.date)} · ${esc(t.time)}→${esc(t.exitTime || '')}</small></td>
+            <td><b>${esc(t.botName)}</b></td>
+            <td class="tabular">${esc(t.symbol)}</td>
+            <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
+            <td style="text-align:right" class="tabular txt-dim">₹${t.charges}</td>
+            <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+            <td><span class="tag" style="font-size:.56rem">${esc(t.reason)}</span>${t.why ? `<small class="txt-dim" style="display:block;font-size:.6rem">${esc(t.why)}</small>` : ''}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : `<div class="empty" style="padding:20px"><p>No bot trades closed yet. Bots auto-evaluate on every <b>Market Pulse</b> refresh during market hours (09:20–15:10 IST) — or click <b>Test-Run</b> to simulate immediately using current cached signals!</p></div>`}
+      </div>
+
+      ${(function () {
+        const dates = getReplayableDates();
+        const rep = ui.botReplay;
+        return `<div class="card" style="margin-top:16px">
+          <div class="sec-h" style="margin-top:0">
+            <div>
+              <h2><i class="fas fa-clock-rotate-left txt-amber"></i> Day Replay &amp; Backtest Simulator</h2>
+              <div class="txt-dim" style="font-size:.72rem">Replay any saved session bar-by-bar (15m snapshots) to see how all 5 bots would have performed vs you — even after market close or on weekends!</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              ${dates.length ? `<select id="rep_date" style="padding:6px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.78rem">${dates.map(d => `<option value="${esc(d.date)}" ${rep && rep.date === d.date ? 'selected' : ''}>${esc(d.date)} (${d.hist.length} bars)</option>`).join('')}</select>
+              <button type="button" class="btn sm prim" onclick="TK.runBotReplay()"><i class="fas fa-play"></i> Replay Day</button>` : `<span class="tag">Need 2+ 15m bars</span>`}
+            </div>
+          </div>
+          ${rep ? `
+            <div class="txt-dim" style="font-size:.72rem;margin-bottom:10px">
+              Replayed <b>${esc(rep.date)}</b> (${rep.bars} bars · Spot ${rep.spotOpen} → ${rep.spotClose}${rep.isExp ? ' · <b>Expiry theta</b>' : ''}) · Pricing uses <b>Delta-Theta proxy</b> (0.50 ATM / 0.62 1-ITM + 0.5% slippage + real F&amp;O charges).
+              ${rep.userDayCount ? ` · <b>Your actual P&amp;L that day: <span class="${rep.userDayNet >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(rep.userDayNet, true)}</span> (${rep.userDayCount}t)</b>` : ''}
+            </div>
+            <div class="chart-box sm" style="margin-bottom:14px"><canvas id="botReplayChart"></canvas></div>
+            <div class="tbl-wrap" style="margin-bottom:12px"><table class="tbl">
+              <thead><tr><th>Rank / Bot</th><th style="text-align:right">Sim Net P&amp;L</th><th style="text-align:right">ROI (₹50K)</th><th style="text-align:right">Win Rate</th><th style="text-align:right">Max DD</th><th style="text-align:right">Fees</th></tr></thead>
+              <tbody>${rep.summary.map((s, i) => `<tr>
+                <td><b>#${i + 1} ${esc(s.name)}</b></td>
+                <td style="text-align:right;font-weight:800" class="tabular ${s.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(s.net, true)}</td>
+                <td style="text-align:right" class="tabular ${s.roiPct >= 0 ? 'txt-win' : 'txt-loss'}">${s.roiPct >= 0 ? '+' : ''}${s.roiPct}%</td>
+                <td style="text-align:right" class="tabular">${s.wr}% <small class="txt-dim">(${s.wins}/${s.trades})</small></td>
+                <td style="text-align:right" class="tabular txt-loss">-${fmtINR(s.maxDD)}</td>
+                <td style="text-align:right" class="tabular txt-dim">₹${s.fees}</td>
+              </tr>`).join('')}</tbody>
+            </table></div>
+            ${rep.allTrades.length ? `<div class="tbl-wrap"><table class="tbl">
+              <thead><tr><th>Time</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit</th><th style="text-align:right">P&amp;L</th><th>Trigger</th></tr></thead>
+              <tbody>${rep.allTrades.map(t => `<tr>
+                <td class="tabular"><small>${esc(t.time)}→${esc(t.exitTime)}</small></td>
+                <td><b>${esc(t.botName)}</b></td>
+                <td class="tabular">${esc(t.symbol)}</td>
+                <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
+                <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+                <td><span class="tag" style="font-size:.55rem">${esc(t.reason)}</span> <small class="txt-dim">${esc(t.why)}</small></td>
+              </tr>`).join('')}</tbody>
+            </table></div>` : `<div class="txt-dim" style="font-size:.76rem">No bots triggered entries on ${esc(rep.date)} (choppy/flat bars).</div>`}
+          ` : `<div class="empty" style="padding:18px"><p>${dates.length ? 'Select a saved date and click <b>Replay Day</b> to simulate every 15-minute bar!' : 'Log 2+ 15-min PCR snapshots during market hours (turn <b>Auto 15m ON</b> or run <code>setupPcr15MinTrigger()</code>) — then replay the entire day anytime!'}</p></div>`}
+        </div>`;
+      })()}
+    `;
+  }
+
+  function renderPaperDesk(root) {
+    destroyCharts();
+    const pTab = ui.paperTab || 'arena';
+    const pp = state.paper || { capital: 100000, slippage: true, open: [], closed: [] };
+    const st = getPaperStats();
+    const pre = ui.paperPreset || {};
+    const u = pre.underlying || ui.market.underlying || 'NIFTY';
+    const mp = loadMpCache(u);
+    const oc = mp && mp.optionChain;
+    const strikes = (oc && Array.isArray(oc.chain)) ? oc.chain.map(r => r.strike) : [];
+    const defStrike = pre.strike || (oc && oc.atmStrike) || (strikes[0] || (u === 'BANKNIFTY' ? 54000 : 25500));
+    const defOpt = pre.optType || 'CE';
+    const defPrice = pre.entry || getLiveOptionLtp(u, defStrike, defOpt) || 100;
+    const defSl = pre.sl || round2(defPrice * 0.75);
+    const defTgt = pre.target || round2(defPrice * 1.40);
+    const lotSz = u === 'BANKNIFTY' ? 30 : Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+
+    root.innerHTML = `
+      <div class="ph">
+        <div>
+          <h1><i class="fas fa-flask txt-emerald"></i> Paper Trading &amp; Bot Arena <span class="tag win" style="vertical-align:middle;font-size:.58rem">₹0 RISK</span></h1>
+          <p>Trade manually or race <b>5 live NIFTY option-buying bots (₹50K each)</b> against yourself using real Kotak Neo LTPs — realistic slippage &amp; charges included.</p>
+        </div>
+        <div class="ph-actions">
+          <button type="button" class="btn" onclick="TK.refreshPaperLive()"><i class="fas fa-arrows-rotate"></i> Refresh Live LTP</button>
+          <button type="button" class="btn" onclick="TK.openTradeGateModal()"><i class="fas fa-shield-halved txt-amber"></i> Trade Gate</button>
+          <button type="button" class="btn sm loss-btn" onclick="TK.resetPaperAccount()"><i class="fas fa-rotate-left"></i> Reset Manual</button>
+        </div>
+      </div>
+
+      <div class="sub-tabs" role="tablist">
+        <button type="button" class="sub-tab ${pTab === 'arena' ? 'on' : ''}" onclick="TK.setPaperTab('arena')"><i class="fas fa-robot"></i><span>5-Bot Arena vs You</span><small>5×₹50K</small></button>
+        <button type="button" class="sub-tab ${pTab === 'manual' ? 'on' : ''}" onclick="TK.setPaperTab('manual')"><i class="fas fa-hand-pointer"></i><span>Manual Paper Desk</span>${pp.open.length ? `<small>${pp.open.length}</small>` : ''}</button>
+      </div>
+
+      <div class="tk-tab-pane ${pTab === 'arena' ? 'on' : ''}">${renderBotArenaHTML()}</div>
+      <div class="tk-tab-pane ${pTab === 'manual' ? 'on' : ''}">
+
+      <div class="prop-kpis" style="margin-bottom:16px">
+        <div class="prop-tile"><span>Virtual Equity</span><b class="tabular ${st.equity >= st.capital ? 'txt-win' : 'txt-loss'}">${fmtINR(st.equity)}</b><small>Start: ${fmtINR(st.capital)} · Cash: ${fmtINR(st.cash)}</small></div>
+        <div class="prop-tile"><span>Open MTM P&amp;L</span><b class="tabular ${st.openMtm >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(st.openMtm, true)}</b><small>${pp.open.length} open · Deployed ${fmtINR(st.deployed)}</small></div>
+        <div class="prop-tile"><span>Today Realized</span><b class="tabular ${st.todayRealized >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(st.todayRealized, true)}</b><small>Total closed: ${fmtINR(st.realized, true)}</small></div>
+        <div class="prop-tile"><span>Paper Win Rate</span><b class="tabular">${st.wr}%</b><small>${st.wins}/${st.totalClosed} wins · Fees ${fmtINR(st.charges)}</small></div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:16px;align-items:start">
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Simulated Option Buy Ticket</h2><span class="tag amber">Option Buyer</span></div>
+          <div class="frow">
+            <div class="fg"><label>Index</label><select id="pp_u" onchange="TK.paperPickSync()"><option value="NIFTY" ${u === 'NIFTY' ? 'selected' : ''}>NIFTY (${lotSz}/lot)</option><option value="BANKNIFTY" ${u === 'BANKNIFTY' ? 'selected' : ''}>BANKNIFTY (30/lot)</option></select></div>
+            <div class="fg"><label>Option Side</label><select id="pp_opt" onchange="TK.paperPickSync()"><option value="CE" ${defOpt === 'CE' ? 'selected' : ''}>CE (Call Buy)</option><option value="PE" ${defOpt === 'PE' ? 'selected' : ''}>PE (Put Buy)</option></select></div>
+          </div>
+          <div class="frow">
+            <div class="fg"><label>Strike</label>${strikes.length ? `<select id="pp_strike" onchange="TK.paperPickSync()">${strikes.map(s => `<option value="${s}" ${Number(s) === Number(defStrike) ? 'selected' : ''}>${s}${oc && s === oc.atmStrike ? ' (ATM)' : ''}</option>`).join('')}</select>` : `<input id="pp_strike" type="number" value="${defStrike}">`}</div>
+            <div class="fg"><label>Lots</label><input id="pp_lots" type="number" min="1" max="50" value="1"></div>
+          </div>
+          <div class="frow-3">
+            <div class="fg"><label>Buy Price (LTP ₹)</label><input id="pp_price" type="number" step="0.05" value="${defPrice}"></div>
+            <div class="fg"><label>Auto SL (₹)</label><input id="pp_sl" type="number" step="0.05" value="${defSl}"></div>
+            <div class="fg"><label>Auto Target (₹)</label><input id="pp_tgt" type="number" step="0.05" value="${defTgt}"></div>
+          </div>
+          <div class="fg"><label>Setup / Reason</label><input id="pp_note" placeholder="e.g. VWAP pullback + PCR rising" value="${esc(pre.note || '')}"></div>
+          <label class="toggle-row" style="margin-bottom:12px"><input type="checkbox" ${pp.slippage ? 'checked' : ''} onchange="TK.togglePaperSlippage(this.checked)"><span><b>Simulate realistic slippage (~0.5% / ₹0.25)</b> so results stay honest</span></label>
+          <button type="button" class="btn prim" style="width:100%;justify-content:center" onclick="TK.placePaperOrder()"><i class="fas fa-bolt"></i> Execute Paper BUY</button>
+          ${!oc ? `<div class="txt-dim" style="font-size:.69rem;margin-top:8px">Tip: Fetch live data in <b>Market Pulse</b> once to auto-fill real Kotak Option Chain strikes &amp; LTPs!</div>` : ''}
+        </div>
+
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Open Paper Positions (${pp.open.length})</h2><span class="tag ${st.openMtm >= 0 ? 'win' : 'loss'}">${fmtINR(st.openMtm, true)}</span></div>
+          ${pp.open.length ? pp.open.map(p => {
+            const mtm = round2(((p.ltp || p.entry) - p.entry) * p.qty);
+            const pct = p.entry ? round2((((p.ltp || p.entry) - p.entry) / p.entry) * 100) : 0;
+            return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:8px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <div><b>${esc(p.symbol)}</b> <span class="tag ${p.optType === 'PE' ? 'loss' : 'win'}" style="font-size:.55rem">${p.lots}L (${p.qty})</span><div class="txt-dim" style="font-size:.7rem">Entry ₹${p.entry} · LTP <b>₹${p.ltp || p.entry}</b> · ${p.sl ? 'SL ₹' + p.sl : 'No SL'} · ${p.target ? 'T ₹' + p.target : 'No Tgt'}</div></div>
+                <div style="text-align:right"><b class="tabular ${mtm >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.02rem">${fmtINR(mtm, true)}</b><div class="tabular txt-dim" style="font-size:.68rem">${pct >= 0 ? '+' : ''}${pct}%</div></div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+                <button type="button" class="btn sm loss-btn" onclick="TK.exitPaperPosition('${esc(p.id)}')">Exit @ ₹${p.ltp || p.entry}</button>
+                <button type="button" class="btn sm" onclick="TK.exitPaperPositionCustom('${esc(p.id)}')">Custom Exit</button>
+              </div>
+            </div>`;
+          }).join('') : `<div class="empty" style="padding:26px"><i class="fas fa-flask txt-dim"></i><p>No open paper trades. Place a simulated CE/PE buy on the left or tap <b>Paper Buy</b> on Market Pulse.</p></div>`}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-h" style="margin-top:0"><h2>Paper Trade History (${pp.closed.length})</h2><span class="txt-dim" style="font-size:.72rem">Includes estimated ₹20/leg + STT + GST</span></div>
+        ${pp.closed.length ? `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Date / Time</th><th>Option</th><th style="text-align:right">Qty</th><th style="text-align:right">Entry → Exit</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Reason</th><th></th></tr></thead>
+          <tbody>${pp.closed.slice(0, 60).map(t => `<tr>
+            <td class="tabular"><small>${esc(t.date)} · ${esc(t.time)}→${esc(t.exitTime || '')}</small></td>
+            <td><b>${esc(t.symbol)}</b></td>
+            <td style="text-align:right" class="tabular">${t.qty}</td>
+            <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
+            <td style="text-align:right" class="tabular txt-dim">₹${t.charges}</td>
+            <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+            <td><span class="tag" style="font-size:.58rem">${esc(t.reason || 'Manual')}</span></td>
+            <td><button type="button" class="btn sm" style="padding:3px 7px;font-size:.66rem" title="Copy to real journal" onclick="TK.copyPaperToJournal('${esc(t.id)}')">→ Log</button></td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : `<div class="empty" style="padding:20px"><p>Closed paper trades appear here so you can review your discipline before risking real money.</p></div>`}
+      </div>
+      </div>
+    `;
+    if (pTab === 'arena') {
+      drawBotLeaderChart(getBotLeaderboard());
+      if (ui.botReplay) drawReplayChart(ui.botReplay);
     }
   }
 
@@ -6135,6 +6959,98 @@
     openHotkeysModal,
     fetchGlobalCues,
     openTradeGateModal,
+    openPaperWithPreset,
+    placePaperOrder,
+    setPaperTab: t => { ui.paperTab = t; renderPaperDesk(document.getElementById('viewRoot')); },
+    setBotFilter: f => { ui.botFilter = f; renderPaperDesk(document.getElementById('viewRoot')); },
+    runBotReplay: dateArg => {
+      const d = dateArg || (document.getElementById('rep_date') && document.getElementById('rep_date').value) || '';
+      const rep = runBotDayReplay(d);
+      if (!rep) { toast('Need at least 2 saved 15-min PCR bars to replay a day.', 'loss'); return; }
+      ui.botReplay = rep;
+      renderPaperDesk(document.getElementById('viewRoot'));
+      toast(`Replayed ${rep.date}: ${rep.allTrades.length} simulated bot trade(s)!`, 'win');
+    },
+    toggleBot: (id, on) => { ensureBotsState().enabled[id] = !!on; saveState(); toast(`${id} ${on ? 'enabled' : 'paused'}`, 'xp'); },
+    runBotsNow: ignoreClock => {
+      const mp = loadMpCache('NIFTY');
+      if (!mp || !mp.optionChain) { toast('Fetch live NIFTY data in Market Pulse first!', 'loss'); return; }
+      const r = runTradingBots(mp, !!ignoreClock);
+      renderPaperDesk(document.getElementById('viewRoot'));
+      toast(`Bots evaluated: ${r.entered} entered · ${r.exited} exited · ${r.updated} repriced${!ignoreClock && !r.entered ? ' (outside 09:20–15:10 IST? Try Test-Run!)' : ''}`, r.entered || r.exited ? 'win' : 'xp');
+    },
+    resetBots: () => {
+      const cap = Number(prompt('Reset all 5 bots starting capital (₹ each) and clear bot logs?', String(ensureBotsState().capital || 50000)));
+      if (!cap || cap < 1000) return;
+      state.bots = { capital: cap, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true }, open: {}, closed: [] };
+      saveState();
+      renderPaperDesk(document.getElementById('viewRoot'));
+      toast(`All 5 bots reset to ${fmtINR(cap)} each!`, 'xp');
+    },
+    togglePaperSlippage: v => { state.paper.slippage = !!v; saveState(); toast(v ? 'Slippage simulation ON (~0.5%)' : 'Slippage simulation OFF', 'xp'); },
+    paperPickSync: () => {
+      const u = document.getElementById('pp_u').value;
+      const opt = document.getElementById('pp_opt').value;
+      const stEl = document.getElementById('pp_strike');
+      const strike = stEl ? Number(stEl.value) : 0;
+      const ltp = getLiveOptionLtp(u, strike, opt);
+      if (ltp > 0) {
+        const pEl = document.getElementById('pp_price'); if (pEl) pEl.value = ltp;
+        const slEl = document.getElementById('pp_sl'); if (slEl) slEl.value = round2(ltp * 0.75);
+        const tEl = document.getElementById('pp_tgt'); if (tEl) tEl.value = round2(ltp * 1.40);
+      }
+    },
+    refreshPaperLive: async () => {
+      const open = (state.paper && state.paper.open) || [];
+      const uList = open.length ? Array.from(new Set(open.map(p => p.underlying))) : [ui.market.underlying || 'NIFTY'];
+      const prevU = ui.market.underlying;
+      for (const u of uList) { ui.market.underlying = u; await fetchMarketPulse(true); }
+      ui.market.underlying = prevU;
+      renderPaperDesk(document.getElementById('viewRoot'));
+      toast('Paper positions refreshed from live Kotak LTP!', 'win');
+    },
+    exitPaperPosition: id => {
+      const p = (state.paper.open || []).find(x => x.id === id);
+      if (!p) return;
+      const rec = closePaperPositionInternal(id, p.ltp || p.entry, 'Manual Exit');
+      if (rec) {
+        if (rec.pnl > 0) { fireConfetti(); toast(`Paper closed: ${rec.symbol} ${fmtINR(rec.pnl, true)}`, 'win'); }
+        else toast(`Paper closed: ${rec.symbol} ${fmtINR(rec.pnl, true)}`, 'loss');
+      }
+      renderRail();
+      renderPaperDesk(document.getElementById('viewRoot'));
+    },
+    exitPaperPositionCustom: id => {
+      const p = (state.paper.open || []).find(x => x.id === id);
+      if (!p) return;
+      const v = Number(prompt(`Exit price (₹) for ${p.symbol}:`, String(p.ltp || p.entry)));
+      if (!v || v <= 0) return;
+      const rec = closePaperPositionInternal(id, v, 'Custom Exit');
+      if (rec) toast(`Paper closed @ ₹${rec.exit}: ${fmtINR(rec.pnl, true)}`, rec.pnl >= 0 ? 'win' : 'loss');
+      renderRail();
+      renderPaperDesk(document.getElementById('viewRoot'));
+    },
+    copyPaperToJournal: id => {
+      const t = (state.paper.closed || []).find(x => x.id === id);
+      if (!t) return;
+      openTradeModal(null, t.date);
+      setTimeout(() => {
+        const set = (elId, val) => { const el = document.getElementById(elId); if (el) el.value = val; };
+        set('tm_sym', t.symbol); set('tm_opt', t.optType); set('tm_side', 'BUY');
+        set('tm_entry', t.entry); set('tm_exit', t.exit); set('tm_qty', t.qty);
+        set('tm_chg', t.charges); set('tm_time', t.time); set('tm_exittime', t.exitTime || '');
+        set('tm_note', `[From Paper] ${t.note || t.reason || ''}`);
+      }, 40);
+    },
+    resetPaperAccount: () => {
+      const cap = Number(prompt('Reset Paper Capital (₹) and clear all open/closed paper trades?', String((state.paper && state.paper.capital) || 100000)));
+      if (!cap || cap < 1000) return;
+      state.paper = { capital: cap, slippage: true, open: [], closed: [] };
+      saveState();
+      renderRail();
+      renderPaperDesk(document.getElementById('viewRoot'));
+      toast(`Paper desk reset to ${fmtINR(cap)}!`, 'xp');
+    },
     toggleDeskSound: () => {
       let on = false;
       try { on = localStorage.getItem('tk_desk_sound') !== '1'; localStorage.setItem('tk_desk_sound', on ? '1' : '0'); } catch (e) {}
@@ -6482,6 +7398,7 @@
       if (ui.view === 'market') fetchMarketPulse(false);
       else if (ui.view === 'movers') fetchIndexMovers(false);
     } else if (k === 'n' || k === 'N') openTradeModal();
+    else if (k === 'p' || k === 'P') nav('paper');
     else if (k === 'g' || k === 'G') openTradeGateModal();
     else if (k === 'c' || k === 'C') openCalcModal();
     else if (k === 't' || k === 'T') toggleTheme();

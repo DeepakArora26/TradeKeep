@@ -6,11 +6,11 @@
 <meta name="theme-color" content="#0b0d0c">
 <title>TradeKeep — Trading Journal, Edge Analyzer &amp; Discipline OS</title>
 <link rel="icon" type="image/svg+xml" href="./assets/tradekeep-logo.svg">
-<link rel="manifest" href="./manifest.webmanifest?v=48">
+<link rel="manifest" href="./manifest.webmanifest?v=51">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-<link rel="stylesheet" href="./styles.css?v=48">
+<link rel="stylesheet" href="./styles.css?v=51">
 </head>
 <body>
 <canvas id="confettiCanvas" aria-hidden="true"></canvas>
@@ -66,6 +66,7 @@
     <div class="sheet-grid">
       <button type="button" class="sh-tile" onclick="toggleMoreSheet(false);nav('calendar')"><span class="ico win"><i class="fas fa-calendar-days"></i></span><b>P&amp;L Calendar</b><small>Daily heatmap</small></button>
       <button type="button" class="sh-tile" onclick="toggleMoreSheet(false);nav('analytics')"><span class="ico sky"><i class="fas fa-chart-line"></i></span><b>Insights &amp; Edge</b><small>CE/PE &amp; time slots</small></button>
+      <button type="button" class="sh-tile" onclick="toggleMoreSheet(false);nav('paper')"><span class="ico emerald"><i class="fas fa-flask"></i></span><b>Paper Trading</b><small>Live sim · ₹0 risk</small></button>
       <button type="button" class="sh-tile" onclick="toggleMoreSheet(false);TK.openTradeGateModal()"><span class="ico amber"><i class="fas fa-shield-halved"></i></span><b>Trade Gate</b><small>Should I buy?</small></button>
       <button type="button" class="sh-tile" onclick="toggleMoreSheet(false);nav('import')"><span class="ico sky"><i class="fas fa-file-excel"></i></span><b>Import Excel</b><small>FIFO + Auto-map</small></button>
       <button type="button" class="sh-tile" onclick="toggleMoreSheet(false);nav('targets')"><span class="ico emerald"><i class="fas fa-bullseye"></i></span><b>5-Year Targets</b><small>Mon–Fri pace</small></button>
@@ -99,7 +100,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="./app.js?v=48"></script>
+<script src="./app.js?v=51"></script>
 <script>
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   var _tkReloaded = false;
