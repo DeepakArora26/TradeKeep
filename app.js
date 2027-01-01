@@ -619,6 +619,7 @@
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
     kotakMarketPulse(underlying, interval) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY', interval: interval || '15min' }, null, 30000); },
     kotakFvgCandles(underlying, interval) { return this.call('kotakFvgCandles', { underlying: underlying || 'NIFTY', interval: interval || '15min' }, null, 20000); },
+    kotakBacktestCandles(underlying, interval, days) { return this.call('kotakBacktestCandles', { underlying: underlying || 'NIFTY', interval: interval || '15min', days: Number(days) || 60 }, null, 45000); },
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
     kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 25000); },
     kotakRefreshMaster() { return this.call('kotakRefreshMaster', null, {}, 25000); },
@@ -5092,7 +5093,7 @@
     }
     return null;
   }
-  function closeBotPosition(botId, exitPrice, reason) {
+  function closeBotPosition(botId, exitPrice, reason, exitSpotArg) {
     const bots = ensureBotsState();
     const pos = bots.open[botId];
     if (!pos) return null;
@@ -5104,14 +5105,21 @@
     const netPnl = round2(gross - totChg);
     const now = new Date();
     const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const exitTime = `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}:${String(ist.getSeconds()).padStart(2, '0')}`;
     const rec = {
       id: 'bt_' + botId + '_' + Date.now(),
       botId, botName: pos.botName,
       date: pos.date || localDay(ist),
+      exitDate: localDay(ist),
       time: pos.time,
-      exitTime: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
+      exitTime,
       symbol: pos.symbol, optType: pos.optType, qty: pos.qty,
-      entry: pos.entry, exit: fillExit, charges: totChg, pnl: netPnl,
+      entry: pos.entry, exit: fillExit,
+      sl: pos.sl != null ? round2(pos.sl) : null,
+      target: pos.target != null ? round2(pos.target) : null,
+      entrySpot: pos.entrySpot != null ? round2(pos.entrySpot) : null,
+      exitSpot: exitSpotArg != null ? round2(exitSpotArg) : null,
+      charges: totChg, pnl: netPnl,
       reason: reason || 'Bot Exit', why: pos.why || ''
     };
     delete bots.open[botId];
@@ -5147,15 +5155,16 @@
       const op = bots.open[def.id];
       if (op) {
         const ltp = getLiveOptionLtp('NIFTY', op.strike, op.optType) || op.ltp;
+        const curSpot = (mp.spot && Number(mp.spot.ltp)) || null;
         if (ltp !== op.ltp) { op.ltp = ltp; updated++; }
         if (eodSquareOff) {
-          closeBotPosition(def.id, ltp, 'EOD Square-Off 15:20'); exited++; reasons[def.id] = 'Closed at EOD 15:20';
+          closeBotPosition(def.id, ltp, 'EOD Square-Off 15:20', curSpot); exited++; reasons[def.id] = 'Closed at EOD 15:20';
         } else if (op.sl > 0 && ltp <= op.sl) {
-          closeBotPosition(def.id, ltp, `Auto SL (-${Math.round(def.slPct * 100)}%)`); exited++; reasons[def.id] = 'Auto SL hit';
+          closeBotPosition(def.id, ltp, `Auto SL (-${Math.round(def.slPct * 100)}%)`, curSpot); exited++; reasons[def.id] = 'Auto SL hit';
         } else if (op.target > 0 && ltp >= op.target) {
-          closeBotPosition(def.id, ltp, `Auto Target (+${Math.round(def.tgtPct * 100)}%)`); exited++; reasons[def.id] = 'Auto Target hit';
+          closeBotPosition(def.id, ltp, `Auto Target (+${Math.round(def.tgtPct * 100)}%)`, curSpot); exited++; reasons[def.id] = 'Auto Target hit';
         } else {
-          reasons[def.id] = `Holding ${op.symbol} (LTP ₹${ltp})`;
+          reasons[def.id] = `Holding ${op.symbol} (LTP ₹${ltp} · SL ₹${op.sl} · Tgt ₹${op.target})`;
         }
         return;
       }
@@ -5185,16 +5194,18 @@
       if (fillEntry * qty > cash) { reasons[def.id] = `Need ₹${Math.round(fillEntry * qty)} > cash ₹${Math.round(cash)}`; return; }
       bots.open[def.id] = {
         botId: def.id, botName: def.name,
-        date: today, time: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`,
+        date: today,
+        time: `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}:${String(ist.getSeconds()).padStart(2, '0')}`,
         strike: pick.strike, optType: sig.side,
         symbol: `NIFTY ${pick.strike} ${sig.side}`,
         qty, entry: fillEntry, ltp: pick.ltp,
+        entrySpot: (mp.spot && Number(mp.spot.ltp)) ? round2(Number(mp.spot.ltp)) : null,
         sl: round2(fillEntry * (1 - def.slPct)),
         target: round2(fillEntry * (1 + def.tgtPct)),
         entryCharges: estimateFnOCharges('BUY', qty, fillEntry),
         why: sig.why
       };
-      reasons[def.id] = `ENTERED ${sig.side} ${pick.strike} @ ₹${fillEntry} (${sig.why})`;
+      reasons[def.id] = `ENTERED ${sig.side} ${pick.strike} @ ₹${fillEntry} (SL ₹${bots.open[def.id].sl} · Tgt ₹${bots.open[def.id].target} · ${sig.why})`;
       entered++;
     });
     ui.botLastEval = { at: new Date().toISOString(), entered, exited, updated, reasons, ignoreClock: !!ignoreClock };
@@ -5514,8 +5525,9 @@
             bs.equity = round2(bs.equity + pnl);
             bs.fees = round2(bs.fees + chg);
             bs.closed.push({
-              botId: def.id, botName: def.name, time: op.time, exitTime: bar.slot,
+              botId: def.id, botName: def.name, date, time: op.time, exitTime: bar.slot,
               symbol: op.symbol, side: op.side, qty: op.qty, entry: op.entry, exit: fillExit,
+              sl: op.sl, target: op.target, entrySpot: op.entrySpot, exitSpot: round2(spot),
               charges: chg, pnl, reason: exitReason, why: op.why
             });
             bs.open = null;
@@ -5643,11 +5655,268 @@
     });
   }
 
+  function fmtHoldMins(tIn, tOut) {
+    const a = parseTimeMins(String(tIn || '').slice(0, 5));
+    const b = parseTimeMins(String(tOut || '').slice(0, 5));
+    if (a == null || b == null || b < a) return '';
+    const m = b - a;
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+  }
+
+  function runKotakMultiDayBacktest(candles, opts) {
+    if (!Array.isArray(candles) || candles.length < 10) return null;
+    const o = opts || {};
+    const tf = o.interval || '15min';
+    const slipPct = Math.max(0.001, Number(o.slipPct != null ? o.slipPct : 0.005));
+    const profile = o.slProfile || 'default';
+    const presetMap = {
+      default: { smc_sniper: { sl: 0.20, tgt: 0.65 }, hl_sweep: { sl: 0.18, tgt: 0.55 } },
+      tight:   { smc_sniper: { sl: 0.15, tgt: 0.45 }, hl_sweep: { sl: 0.15, tgt: 0.45 } },
+      wide:    { smc_sniper: { sl: 0.25, tgt: 0.75 }, hl_sweep: { sl: 0.22, tgt: 0.70 } },
+      scalp:   { smc_sniper: { sl: 0.12, tgt: 0.30 }, hl_sweep: { sl: 0.12, tgt: 0.30 } }
+    };
+    const cfgP = presetMap[profile] || presetMap.default;
+    const underlying = o.underlying || 'NIFTY';
+    const atmStep = underlying === 'BANKNIFTY' ? 100 : 50;
+    const lotSz = underlying === 'BANKNIFTY' ? 30 : Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 65));
+    const cap = ensureBotsState().capital || 50000;
+    const barMins = tf === '5min' ? 5 : tf === '10min' ? 10 : tf === '30min' ? 30 : tf === '60min' ? 60 : 15;
+    const thetaPerMinBase = (0.35 / 15);
+    const thetaPerMinExp = (0.85 / 15);
+
+    // Group chronologically by YYYY-MM-DD
+    const norm = candles.map(c => {
+      const s = String(c.ts || '');
+      const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?/);
+      return {
+        date: m ? m[1] : '',
+        hm: m && m[2] ? m[2] : s.slice(11, 16) || s.slice(-5),
+        fullTs: s,
+        o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c), v: Number(c.v || 0)
+      };
+    }).filter(c => c.date && c.c > 0);
+    if (norm.length < 10) return null;
+
+    const dayOrder = [];
+    const dayMap = {};
+    norm.forEach((c, i) => {
+      if (!dayMap[c.date]) { dayMap[c.date] = []; dayOrder.push(c.date); }
+      dayMap[c.date].push({ bar: c, globalIdx: i });
+    });
+
+    // Helper slice objects compatible with analyzeSmc15m & analyzeDayHLSweep
+    const targetBots = BOT_DEFS.filter(d => d.id === 'smc_sniper' || d.id === 'hl_sweep');
+    const bsMap = {};
+    targetBots.forEach(def => {
+      const p = cfgP[def.id] || { sl: def.slPct, tgt: def.tgtPct };
+      bsMap[def.id] = {
+        def, slPct: p.sl, tgtPct: p.tgt,
+        equity: cap, peak: cap, maxDD: 0, fees: 0,
+        open: null, closed: [], dayPnl: {},
+        expNet: 0, expTrades: 0, nonExpNet: 0, nonExpTrades: 0
+      };
+    });
+
+    const dailyLabels = [];
+    const dailyCurves = { smc_sniper: [], hl_sweep: [] };
+    let prevDayH = null, prevDayL = null, prevDayC = null, prevRange = 180;
+
+    for (let di = 0; di < dayOrder.length; di++) {
+      const dt = dayOrder[di];
+      const rows = dayMap[dt];
+      const isExp = isExpiryDay(dt);
+      const thetaPerBar = (isExp ? thetaPerMinExp : thetaPerMinBase) * barMins;
+      // Scale estimated ATM straddle realistically from prior day's spot range (clamped)
+      const stradBase = underlying === 'BANKNIFTY'
+        ? Math.max(280, Math.min(820, round2(prevRange * 0.9)))
+        : Math.max(120, Math.min(340, round2(prevRange * 0.95)));
+      let runH = -Infinity, runL = Infinity;
+      targetBots.forEach(def => { bsMap[def.id].dayTrades = 0; bsMap[def.id].dayNet = 0; });
+
+      for (let bi = 0; bi < rows.length; bi++) {
+        const cur = rows[bi].bar;
+        const gIdx = rows[bi].globalIdx;
+        if (cur.h > runH) runH = cur.h;
+        if (cur.l < runL) runL = cur.l;
+        const isLastBar = (bi === rows.length - 1);
+        const spot = cur.c;
+        const atmStrike = Math.round(spot / atmStep) * atmStep;
+
+        // Progressive slice (max 60 bars back for fast, accurate no-lookahead evaluation)
+        const sStart = Math.max(0, gIdx - 59);
+        const slice = [];
+        for (let k = sStart; k <= gIdx; k++) {
+          const x = norm[k];
+          slice.push({ ts: x.hm, fullTs: x.fullTs, o: x.o, h: x.h, l: x.l, c: x.c });
+        }
+
+        let smcSig = null, hlSig = null;
+        if (slice.length >= 5) {
+          const sliceMp = {
+            date: dt,
+            spot: { ltp: spot, high: runH, low: runL },
+            technicals: {
+              recentCandles: slice,
+              pdh: prevDayH, pdl: prevDayL, pdc: prevDayC,
+              fvgs: detectReplayFvgs(slice, spot)
+            }
+          };
+          const sr = analyzeSmc15m(sliceMp);
+          if (sr && sr.sniperSignal) smcSig = sr.sniperSignal;
+          const hr = analyzeDayHLSweep(sliceMp);
+          if (hr && hr.signal) hlSig = hr.signal;
+        }
+
+        targetBots.forEach(def => {
+          const bs = bsMap[def.id];
+          const delta = def.strikeMode === 'ITM1' ? 0.62 : 0.50;
+
+          if (bs.open) {
+            const op = bs.open;
+            const move = op.side === 'CE' ? (spot - op.entrySpot) : (op.entrySpot - spot);
+            const barsHeld = bi - op.entryBi;
+            const estLtp = Math.max(0.5, round2(op.entryRaw + move * delta - barsHeld * thetaPerBar));
+            let exitReason = '';
+            if (estLtp <= op.sl) exitReason = `SL (-${Math.round(bs.slPct * 100)}%)`;
+            else if (estLtp >= op.target) exitReason = `Target (+${Math.round(bs.tgtPct * 100)}%)`;
+            else if (isLastBar || cur.hm >= '15:15') exitReason = 'EOD Close';
+
+            if (exitReason) {
+              const slip = Math.max(0.25, round2(estLtp * slipPct));
+              const fillExit = Math.max(0.05, round2(estLtp - slip));
+              const gross = round2((fillExit - op.entry) * op.qty);
+              const chg = round2(op.entryCharges + estimateFnOCharges('SELL', op.qty, fillExit));
+              const pnl = round2(gross - chg);
+              bs.equity = round2(bs.equity + pnl);
+              bs.fees = round2(bs.fees + chg);
+              bs.dayNet = round2(bs.dayNet + pnl);
+              if (isExp) { bs.expNet = round2(bs.expNet + pnl); bs.expTrades++; }
+              else { bs.nonExpNet = round2(bs.nonExpNet + pnl); bs.nonExpTrades++; }
+              bs.closed.push({
+                botId: def.id, botName: def.name, date: dt, isExp,
+                time: op.time, exitTime: cur.hm, holdMins: barsHeld * barMins,
+                symbol: op.symbol, side: op.side, qty: op.qty,
+                entry: op.entry, exit: fillExit, sl: op.sl, target: op.target,
+                entrySpot: round2(op.entrySpot), exitSpot: round2(spot),
+                charges: chg, pnl, reason: exitReason, why: op.why
+              });
+              bs.open = null;
+              if (bs.equity > bs.peak) bs.peak = bs.equity;
+              const dd = bs.peak - bs.equity;
+              if (dd > bs.maxDD) bs.maxDD = dd;
+            }
+          }
+
+          if (!bs.open && !isLastBar && cur.hm >= '09:20' && cur.hm < '15:00' && bs.dayTrades < 3) {
+            const sig = def.id === 'smc_sniper' ? smcSig : hlSig;
+            if (sig) {
+              const strike = def.strikeMode === 'ITM1' ? (sig.side === 'CE' ? atmStrike - atmStep : atmStrike + atmStep) : atmStrike;
+              const entryRaw = Math.max(18, round2((stradBase / 2) + (def.strikeMode === 'ITM1' ? 28 : 0)));
+              const slip = Math.max(0.25, round2(entryRaw * slipPct));
+              const fillEntry = round2(entryRaw + slip);
+              if (fillEntry * lotSz <= bs.equity) {
+                bs.dayTrades++;
+                bs.open = {
+                  time: cur.hm, entryBi: bi, entrySpot: spot,
+                  strike, side: sig.side, symbol: `${underlying} ${strike} ${sig.side}`,
+                  qty: lotSz, entryRaw, entry: fillEntry,
+                  sl: round2(fillEntry * (1 - bs.slPct)),
+                  target: round2(fillEntry * (1 + bs.tgtPct)),
+                  entryCharges: estimateFnOCharges('BUY', lotSz, fillEntry),
+                  why: sig.why
+                };
+              }
+            }
+          }
+        });
+      }
+
+      // Track daily summaries & update previous-day levels
+      dailyLabels.push(dt.slice(5));
+      targetBots.forEach(def => {
+        const bs = bsMap[def.id];
+        bs.dayPnl[dt] = bs.dayNet;
+        dailyCurves[def.id].push(round2(bs.equity - cap));
+      });
+      if (runH > runL && isFinite(runH) && isFinite(runL)) {
+        prevDayH = runH; prevDayL = runL; prevDayC = rows[rows.length - 1].bar.c;
+        prevRange = Math.max(80, runH - runL);
+      }
+    }
+
+    const summary = targetBots.map(def => {
+      const bs = bsMap[def.id];
+      const net = round2(bs.equity - cap);
+      const winsArr = bs.closed.filter(t => t.pnl > 0);
+      const lossArr = bs.closed.filter(t => t.pnl <= 0);
+      const grossWin = winsArr.reduce((s, t) => s + t.pnl, 0);
+      const grossLoss = Math.abs(lossArr.reduce((s, t) => s + t.pnl, 0));
+      const pf = grossLoss > 0 ? round2(grossWin / grossLoss) : (grossWin > 0 ? 99 : 0);
+      const exp = bs.closed.length ? round2(net / bs.closed.length) : 0;
+      const avgHold = bs.closed.length ? Math.round(bs.closed.reduce((s, t) => s + (t.holdMins || 0), 0) / bs.closed.length) : 0;
+      const dayVals = Object.keys(bs.dayPnl).map(d => ({ d, v: bs.dayPnl[d] })).sort((a, b) => b.v - a.v);
+      return {
+        id: def.id, name: def.name, ico: def.ico, slPct: bs.slPct, tgtPct: bs.tgtPct,
+        trades: bs.closed.length, wins: winsArr.length, losses: lossArr.length,
+        wr: bs.closed.length ? Math.round((winsArr.length / bs.closed.length) * 100) : 0,
+        pf, exp, avgHold, net, roiPct: round2((net / cap) * 100), maxDD: round2(bs.maxDD), fees: bs.fees,
+        expNet: bs.expNet, expTrades: bs.expTrades, nonExpNet: bs.nonExpNet, nonExpTrades: bs.nonExpTrades,
+        bestDay: dayVals.length ? dayVals[0] : null,
+        worstDay: dayVals.length ? dayVals[dayVals.length - 1] : null,
+        curve: dailyCurves[def.id], closed: bs.closed
+      };
+    }).sort((a, b) => b.net - a.net);
+
+    const allTrades = summary.reduce((acc, s) => acc.concat(s.closed), []).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+    return {
+      underlying, interval: tf, slProfile: profile, slipPct,
+      tradingDays: dayOrder.length, candlesCount: norm.length,
+      fromDate: dayOrder[0], toDate: dayOrder[dayOrder.length - 1],
+      labels: dailyLabels, summary, allTrades
+    };
+  }
+
+  function drawBacktestChart(bt) {
+    const el = document.getElementById('botBtChart');
+    if (!el || typeof Chart === 'undefined' || !bt) return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+    const colors = { smc_sniper: '#22c55e', hl_sweep: '#f97316' };
+    ui.charts.botBt = new Chart(el.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: bt.labels,
+        datasets: bt.summary.map(s => ({
+          label: `${s.name} (-${Math.round(s.slPct * 100)}/+${Math.round(s.tgtPct * 100)})`,
+          data: s.curve,
+          borderColor: colors[s.id] || '#38bdf8',
+          borderWidth: 2.3,
+          tension: 0.2,
+          pointRadius: bt.labels.length > 35 ? 0 : 2.5,
+          fill: false
+        }))
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: tickC, boxWidth: 11, font: { size: 10 } } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${fmtINR(c.parsed.y, true)}` } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 }, maxTicksLimit: 12 } },
+          y: { grid: { color: gridC }, ticks: { color: tickC, callback: v => fmtShortINR(v) } }
+        }
+      }
+    });
+  }
+
   function renderBotArenaHTML() {
     const bots = ensureBotsState();
     const lb = getBotLeaderboard();
     const bf = ui.botFilter || 'all';
+    const openList = BOT_DEFS.map(d => bots.open[d.id]).filter(Boolean);
     const logs = (bf === 'all' ? bots.closed : bots.closed.filter(t => t.botId === bf)).slice(0, 60);
+    const btCfg = ui.botBtCfg || { interval: '15min', days: 60, slProfile: 'default', slipPct: 0.005, filter: 'all' };
+    const bt = ui.botBt;
+    const btLogs = bt ? (btCfg.filter === 'all' ? bt.allTrades : bt.allTrades.filter(t => t.botId === btCfg.filter)).slice(0, 120) : [];
     return `
       <div class="card" style="margin-bottom:16px">
         <div class="sec-h" style="margin-top:0">
@@ -5685,23 +5954,111 @@
         </table></div>
       </div>
 
+      ${openList.length ? `<div class="card" style="margin-bottom:16px;border-color:rgba(16,185,129,.35)">
+        <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-bolt txt-win"></i> Open Bot Positions (${openList.length})</h2><span class="tag win" style="font-size:.58rem">LIVE PAPER</span></div>
+        <div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Entered</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → LTP</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Open MTM</th><th>Entry Reason</th></tr></thead>
+          <tbody>${openList.map(op => {
+            const mtm = round2(((op.ltp || op.entry) - op.entry) * op.qty);
+            return `<tr>
+              <td class="tabular"><small>${esc(op.date || '')}<br><b>${esc(op.time || '—')}</b></small></td>
+              <td><b>${esc(op.botName)}</b></td>
+              <td class="tabular"><b>${esc(op.symbol)}</b><small class="txt-dim" style="display:block;font-size:.6rem">Qty ${op.qty}${op.entrySpot ? ` · Spot ${op.entrySpot}` : ''}</small></td>
+              <td style="text-align:right" class="tabular">₹${op.entry} → ₹${op.ltp || op.entry}</td>
+              <td style="text-align:right" class="tabular"><span class="txt-loss">SL ₹${op.sl != null ? op.sl : '—'}</span><small style="display:block" class="txt-win">Tgt ₹${op.target != null ? op.target : '—'}</small></td>
+              <td style="text-align:right;font-weight:800" class="tabular ${mtm >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(mtm, true)}</td>
+              <td><small class="txt-dim">${esc(op.why || '—')}</small></td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>
+      </div>` : ''}
+
       <div class="card">
         <div class="sec-h" style="margin-top:0">
           <h2>Bot Trade Log (${logs.length})</h2>
           <div class="chips">${[['all', 'All Bots']].concat(BOT_DEFS.map(d => [d.id, d.name])).map(c => `<button type="button" class="chip ${bf === c[0] ? 'active' : ''}" onclick="TK.setBotFilter('${c[0]}')">${esc(c[1])}</button>`).join('')}</div>
         </div>
         ${logs.length ? `<div class="tbl-wrap"><table class="tbl">
-          <thead><tr><th>Date / Time</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Exit / Trigger</th></tr></thead>
-          <tbody>${logs.map(t => `<tr>
-            <td class="tabular"><small>${esc(t.date)} · ${esc(t.time)}→${esc(t.exitTime || '')}</small></td>
-            <td><b>${esc(t.botName)}</b></td>
-            <td class="tabular">${esc(t.symbol)}</td>
-            <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
-            <td style="text-align:right" class="tabular txt-dim">₹${t.charges}</td>
-            <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
-            <td><span class="tag" style="font-size:.56rem">${esc(t.reason)}</span>${t.why ? `<small class="txt-dim" style="display:block;font-size:.6rem">${esc(t.why)}</small>` : ''}</td>
-          </tr>`).join('')}</tbody>
+          <thead><tr><th>Date · Entry → Exit</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit ₹</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Entry Reason</th><th>Exit Reason</th></tr></thead>
+          <tbody>${logs.map(t => {
+            const hold = fmtHoldMins(t.time, t.exitTime);
+            return `<tr>
+              <td class="tabular"><small>${esc(t.date || '—')}<br><b>${esc(t.time || '—')}</b> → <b>${esc(t.exitTime || '—')}</b>${hold ? ` <span class="txt-dim">(${hold})</span>` : ''}</small></td>
+              <td><b>${esc(t.botName)}</b></td>
+              <td class="tabular">${esc(t.symbol)}${t.entrySpot ? `<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}${t.exitSpot ? `→${t.exitSpot}` : ''}</small>` : ''}</td>
+              <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
+              <td style="text-align:right" class="tabular"><small class="txt-loss">SL ${t.sl != null ? '₹' + t.sl : '—'}</small><small class="txt-win" style="display:block">Tgt ${t.target != null ? '₹' + t.target : '—'}</small></td>
+              <td style="text-align:right" class="tabular txt-dim">₹${t.charges}</td>
+              <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+              <td style="max-width:210px"><small class="txt-dim">${esc(t.why || '—')}</small></td>
+              <td><span class="tag ${String(t.reason || '').indexOf('Target') >= 0 ? 'win' : String(t.reason || '').indexOf('SL') >= 0 ? 'loss' : ''}" style="font-size:.56rem">${esc(t.reason || '—')}</span></td>
+            </tr>`;
+          }).join('')}</tbody>
         </table></div>` : `<div class="empty" style="padding:20px"><p>No bot trades closed yet. Bots auto-evaluate on every <b>Market Pulse</b> refresh during market hours (09:20–15:10 IST) — or click <b>Test-Run</b> to simulate immediately using current cached signals!</p></div>`}
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="sec-h" style="margin-top:0">
+          <div>
+            <h2><i class="fas fa-chart-area txt-win"></i> Multi-Day Kotak Candle Backtester <span class="tag sky" style="font-size:.56rem;vertical-align:middle">SMC + H/L SWEEP</span></h2>
+            <div class="txt-dim" style="font-size:.72rem">Pulls up to <b>60–180 days</b> of real NIFTY historical candles from Kotak Neo (auto-chunked) and backtests <b>SMC Trap+FVG Sniper</b> &amp; <b>Day H/L Sweep Rev</b> with <b>no lookahead</b>.</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <select id="bt_tf" style="padding:6px 8px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.76rem">
+              ${['5min', '10min', '15min', '30min'].map(tf => `<option value="${tf}" ${btCfg.interval === tf ? 'selected' : ''}>${tf}</option>`).join('')}
+            </select>
+            <select id="bt_days" style="padding:6px 8px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.76rem">
+              ${[[30, '30 days'], [60, '60 days'], [120, '120 days (chunked)'], [180, '180 days (chunked)']].map(x => `<option value="${x[0]}" ${Number(btCfg.days) === x[0] ? 'selected' : ''}>${x[1]}</option>`).join('')}
+            </select>
+            <select id="bt_sl" onchange="TK.rerunBacktestCached()" title="Instant re-run using cached candles" style="padding:6px 8px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.76rem">
+              ${[['default', 'Default SL/Tgt'], ['tight', 'Tight -15/+45'], ['wide', 'Wide -25/+75'], ['scalp', 'Scalp -12/+30']].map(x => `<option value="${x[0]}" ${btCfg.slProfile === x[0] ? 'selected' : ''}>${x[1]}</option>`).join('')}
+            </select>
+            <select id="bt_slip" onchange="TK.rerunBacktestCached()" title="Slippage stress test" style="padding:6px 8px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.76rem">
+              ${[[0.005, 'Slip 0.5%'], [0.01, 'Slip 1.0%'], [0.015, 'Slip 1.5%']].map(x => `<option value="${x[0]}" ${Number(btCfg.slipPct) === x[0] ? 'selected' : ''}>${x[1]}</option>`).join('')}
+            </select>
+            <button type="button" class="btn sm prim" id="btRunBtn" onclick="TK.runKotakBacktest()" ${ui.botBtLoading ? 'disabled' : ''}><i class="fas ${ui.botBtLoading ? 'fa-spinner fa-spin' : 'fa-play'}"></i> ${ui.botBtLoading ? 'Fetching…' : 'Run Backtest'}</button>
+          </div>
+        </div>
+        ${ui.botBtErr ? `<div class="ins-item" style="border-color:rgba(239,68,68,.4);margin-bottom:10px"><small class="txt-loss"><b>Backtest Error:</b> ${esc(ui.botBtErr)}</small></div>` : ''}
+        ${bt ? `
+          <div class="txt-dim" style="font-size:.72rem;margin-bottom:10px">
+            <b>${esc(bt.fromDate)} → ${esc(bt.toDate)}</b> · <span class="tag win" style="font-size:.55rem">${bt.tradingDays} trading days · ${bt.candlesCount} ${esc(bt.interval)} candles</span> · <b>Delta–Theta proxy</b> (ATR-scaled ATM straddle, 0.62 1-ITM delta, ${(bt.slipPct * 100).toFixed(1)}% slippage, real F&amp;O charges).${ui.botBtNote ? ` <span class="txt-amber">· ${esc(ui.botBtNote)}</span>` : ''}
+          </div>
+          <div class="chart-box sm" style="margin-bottom:14px"><canvas id="botBtChart"></canvas></div>
+          <div class="tbl-wrap" style="margin-bottom:12px"><table class="tbl">
+            <thead><tr><th>Bot (SL / Target)</th><th style="text-align:right">Net P&amp;L</th><th style="text-align:right">ROI</th><th style="text-align:right">Trades / WR</th><th style="text-align:right">Profit Factor</th><th style="text-align:right">Expectancy</th><th style="text-align:right">Max DD</th><th style="text-align:right">Expiry / Normal</th><th style="text-align:right">Avg Hold</th><th>Best / Worst</th></tr></thead>
+            <tbody>${bt.summary.map(s => `<tr>
+              <td><b>${esc(s.name)}</b><small class="txt-dim" style="display:block;font-size:.6rem">-${Math.round(s.slPct * 100)}% SL / +${Math.round(s.tgtPct * 100)}% Tgt · Fees ₹${s.fees}</small></td>
+              <td style="text-align:right;font-weight:800" class="tabular ${s.net >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(s.net, true)}</td>
+              <td style="text-align:right" class="tabular ${s.roiPct >= 0 ? 'txt-win' : 'txt-loss'}">${s.roiPct >= 0 ? '+' : ''}${s.roiPct}%</td>
+              <td style="text-align:right" class="tabular">${s.wr}% <small class="txt-dim">(${s.wins}W/${s.losses}L)</small></td>
+              <td style="text-align:right" class="tabular"><b>${s.pf >= 99 ? '∞' : s.pf}</b></td>
+              <td style="text-align:right" class="tabular ${s.exp >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(s.exp, true)}</td>
+              <td style="text-align:right" class="tabular txt-loss">-${fmtINR(s.maxDD)}</td>
+              <td style="text-align:right" class="tabular"><small><span class="${s.expNet >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(s.expNet)}</span> (${s.expTrades}t) / <span class="${s.nonExpNet >= 0 ? 'txt-win' : 'txt-loss'}">${fmtShortINR(s.nonExpNet)}</span> (${s.nonExpTrades}t)</small></td>
+              <td style="text-align:right" class="tabular">${s.avgHold}m</td>
+              <td><small class="txt-win">${s.bestDay ? fmtShortINR(s.bestDay.v) : '—'}</small> / <small class="txt-loss">${s.worstDay ? fmtShortINR(s.worstDay.v) : '—'}</small></td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+          <div class="sec-h" style="margin:6px 0 8px">
+            <b style="font-size:.82rem">Backtest Trade Log (${bt.allTrades.length} total${btLogs.length < bt.allTrades.length ? `, showing ${btLogs.length}` : ''})</b>
+            <div class="chips">${[['all', 'All'], ['smc_sniper', 'SMC Sniper'], ['hl_sweep', 'Day H/L Sweep']].map(c => `<button type="button" class="chip ${btCfg.filter === c[0] ? 'active' : ''}" onclick="TK.setBtFilter('${c[0]}')">${c[1]}</button>`).join('')}</div>
+          </div>
+          ${btLogs.length ? `<div class="tbl-wrap"><table class="tbl">
+            <thead><tr><th>Date · Entry → Exit</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit ₹</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Fees</th><th style="text-align:right">Net P&amp;L</th><th>Entry Reason</th><th>Exit Reason</th></tr></thead>
+            <tbody>${btLogs.map(t => `<tr>
+              <td class="tabular"><small>${esc(t.date)}${t.isExp ? ' <span class="tag amber" style="font-size:.48rem;padding:1px 4px">EXP</span>' : ''}<br><b>${esc(t.time)}</b> → <b>${esc(t.exitTime)}</b> <span class="txt-dim">(${t.holdMins}m)</span></small></td>
+              <td><b>${esc(t.botName)}</b></td>
+              <td class="tabular">${esc(t.symbol)}<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}→${t.exitSpot}</small></td>
+              <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
+              <td style="text-align:right" class="tabular"><small class="txt-loss">SL ₹${t.sl}</small><small class="txt-win" style="display:block">Tgt ₹${t.target}</small></td>
+              <td style="text-align:right" class="tabular txt-dim">₹${t.charges}</td>
+              <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+              <td style="max-width:210px"><small class="txt-dim">${esc(t.why || '—')}</small></td>
+              <td><span class="tag ${String(t.reason).indexOf('Target') >= 0 ? 'win' : String(t.reason).indexOf('SL') >= 0 ? 'loss' : ''}" style="font-size:.55rem">${esc(t.reason)}</span></td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : `<div class="txt-dim" style="font-size:.76rem">No trades triggered across ${bt.tradingDays} days with current settings.</div>`}
+        ` : `<div class="empty" style="padding:18px"><p>Click <b>Run Backtest</b> to fetch real multi-day NIFTY candles from Kotak Neo (requires <code>app-script.gs</code> <b>v28</b>) and evaluate <b>SMC Trap+FVG Sniper</b> &amp; <b>Day H/L Sweep Rev</b> across 30–180 days! Change SL/Target or Slippage anytime for an <b>instant zero-API re-test</b>.</p></div>`}
       </div>
 
       ${(function () {
@@ -5710,7 +6067,7 @@
         return `<div class="card" style="margin-top:16px">
           <div class="sec-h" style="margin-top:0">
             <div>
-              <h2><i class="fas fa-clock-rotate-left txt-amber"></i> Day Replay &amp; Backtest Simulator</h2>
+              <h2><i class="fas fa-clock-rotate-left txt-amber"></i> Single-Day Replay (All 7 Bots)</h2>
               <div class="txt-dim" style="font-size:.72rem">Replay any saved session bar-by-bar (15m candles + PCR snapshots) to see how all 7 bots would have performed vs you — even after market close or on weekends!</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -5736,15 +6093,21 @@
               </tr>`).join('')}</tbody>
             </table></div>
             ${rep.allTrades.length ? `<div class="tbl-wrap"><table class="tbl">
-              <thead><tr><th>Time</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit</th><th style="text-align:right">P&amp;L</th><th>Trigger</th></tr></thead>
-              <tbody>${rep.allTrades.map(t => `<tr>
-                <td class="tabular"><small>${esc(t.time)}→${esc(t.exitTime)}</small></td>
-                <td><b>${esc(t.botName)}</b></td>
-                <td class="tabular">${esc(t.symbol)}</td>
-                <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
-                <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
-                <td><span class="tag" style="font-size:.55rem">${esc(t.reason)}</span> <small class="txt-dim">${esc(t.why)}</small></td>
-              </tr>`).join('')}</tbody>
+              <thead><tr><th>Entry → Exit</th><th>Bot</th><th>Option</th><th style="text-align:right">Entry → Exit ₹</th><th style="text-align:right">SL / Target</th><th style="text-align:right">Fees</th><th style="text-align:right">P&amp;L</th><th>Entry Reason</th><th>Exit Reason</th></tr></thead>
+              <tbody>${rep.allTrades.map(t => {
+                const hold = fmtHoldMins(t.time, t.exitTime);
+                return `<tr>
+                  <td class="tabular"><small><b>${esc(t.time)}</b> → <b>${esc(t.exitTime)}</b>${hold ? `<br><span class="txt-dim">${hold}</span>` : ''}</small></td>
+                  <td><b>${esc(t.botName)}</b></td>
+                  <td class="tabular">${esc(t.symbol)}${t.entrySpot ? `<small class="txt-dim" style="display:block;font-size:.58rem">Spot ${t.entrySpot}→${t.exitSpot}</small>` : ''}</td>
+                  <td style="text-align:right" class="tabular">₹${t.entry} → ₹${t.exit}</td>
+                  <td style="text-align:right" class="tabular"><small class="txt-loss">SL ₹${t.sl != null ? t.sl : '—'}</small><small class="txt-win" style="display:block">Tgt ₹${t.target != null ? t.target : '—'}</small></td>
+                  <td style="text-align:right" class="tabular txt-dim">₹${t.charges}</td>
+                  <td style="text-align:right;font-weight:800" class="tabular ${t.pnl >= 0 ? 'txt-win' : 'txt-loss'}">${fmtINR(t.pnl, true)}</td>
+                  <td style="max-width:210px"><small class="txt-dim">${esc(t.why || '—')}</small></td>
+                  <td><span class="tag ${String(t.reason).indexOf('Target') >= 0 ? 'win' : String(t.reason).indexOf('SL') >= 0 ? 'loss' : ''}" style="font-size:.55rem">${esc(t.reason)}</span></td>
+                </tr>`;
+              }).join('')}</tbody>
             </table></div>` : `<div class="txt-dim" style="font-size:.76rem">${esc(rep.zeroReason || `No bots triggered entries on ${rep.date} (choppy/flat bars).`)}</div>`}
           ` : `<div class="empty" style="padding:18px"><p>${dates.length ? 'Select a saved date and click <b>Replay Day</b> to simulate every 15-minute bar across all 7 bots!' : 'Fetch Market Pulse candles (3+ 15m bars) or log 2+ 15-min PCR snapshots (turn <b>Auto 15m ON</b>) — then replay the entire day anytime!'}</p></div>`}
         </div>`;
@@ -5858,6 +6221,7 @@
     `;
     if (pTab === 'arena') {
       drawBotLeaderChart(getBotLeaderboard());
+      if (ui.botBt) drawBacktestChart(ui.botBt);
       if (ui.botReplay) drawReplayChart(ui.botReplay);
     }
   }
@@ -7788,6 +8152,58 @@
     placePaperOrder,
     setPaperTab: t => { ui.paperTab = t; renderPaperDesk(document.getElementById('viewRoot')); },
     setBotFilter: f => { ui.botFilter = f; renderPaperDesk(document.getElementById('viewRoot')); },
+    setBtFilter: f => {
+      ui.botBtCfg = ui.botBtCfg || { interval: '15min', days: 60, slProfile: 'default', slipPct: 0.005, filter: 'all' };
+      ui.botBtCfg.filter = f;
+      renderPaperDesk(document.getElementById('viewRoot'));
+    },
+    rerunBacktestCached: () => {
+      const cfg = ui.botBtCfg || { interval: '15min', days: 60, slProfile: 'default', slipPct: 0.005, filter: 'all' };
+      const slEl = document.getElementById('bt_sl');
+      const slipEl = document.getElementById('bt_slip');
+      if (slEl) cfg.slProfile = slEl.value;
+      if (slipEl) cfg.slipPct = Number(slipEl.value) || 0.005;
+      ui.botBtCfg = cfg;
+      if (ui.botBtCandles && ui.botBtCandles.length) {
+        ui.botBt = runKotakMultiDayBacktest(ui.botBtCandles, cfg);
+        renderPaperDesk(document.getElementById('viewRoot'));
+        if (ui.botBt) toast(`Re-tested ${ui.botBt.tradingDays} days instantly (${ui.botBt.allTrades.length} trades)!`, 'win');
+      }
+    },
+    runKotakBacktest: async () => {
+      const tfEl = document.getElementById('bt_tf');
+      const daysEl = document.getElementById('bt_days');
+      const slEl = document.getElementById('bt_sl');
+      const slipEl = document.getElementById('bt_slip');
+      const cfg = {
+        underlying: 'NIFTY',
+        interval: (tfEl && tfEl.value) || '15min',
+        days: Number((daysEl && daysEl.value) || 60),
+        slProfile: (slEl && slEl.value) || 'default',
+        slipPct: Number((slipEl && slipEl.value) || 0.005),
+        filter: (ui.botBtCfg && ui.botBtCfg.filter) || 'all'
+      };
+      ui.botBtCfg = cfg;
+      ui.botBtLoading = true;
+      ui.botBtErr = '';
+      ui.botBtNote = '';
+      renderPaperDesk(document.getElementById('viewRoot'));
+      try {
+        const res = await TK_API.kotakBacktestCandles('NIFTY', cfg.interval, cfg.days);
+        if (!res || !res.success) throw new Error((res && res.error) || 'Failed to fetch historical candles. Deploy app-script.gs v28.');
+        ui.botBtCandles = res.candles || [];
+        ui.botBtNote = res.note || '';
+        ui.botBt = runKotakMultiDayBacktest(ui.botBtCandles, cfg);
+        if (!ui.botBt) throw new Error('Returned candles were insufficient to run backtest.');
+        toast(`Backtested ${ui.botBt.tradingDays} days (${ui.botBt.candlesCount} candles): ${ui.botBt.allTrades.length} trades!`, 'win');
+      } catch (e) {
+        ui.botBtErr = e.message || String(e);
+        toast(ui.botBtErr, 'loss');
+      } finally {
+        ui.botBtLoading = false;
+        renderPaperDesk(document.getElementById('viewRoot'));
+      }
+    },
     runBotReplay: dateArg => {
       const d = dateArg || (document.getElementById('rep_date') && document.getElementById('rep_date').value) || '';
       const rep = runBotDayReplay(d);
