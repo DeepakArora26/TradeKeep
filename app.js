@@ -151,7 +151,7 @@
     holYear: new Date().getFullYear(),
     holFetching: false,
     market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: (function(){ try { return localStorage.getItem('tk_market_auto15m') === '1'; } catch (e) { return false; } })(), lastAutoSlot: '' },
-    movers: { loading: false, data: null, err: '', index: 'NIFTY', mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
+    movers: { loading: false, data: null, err: '', index: 'NIFTY', mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, pdSortCol: 'pts', pdSortDir: 'desc', calcSym: '', calcPct: 1.5, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
     kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
@@ -3506,6 +3506,64 @@
     return '<span class="tag" style="font-size:.55rem">FLAT</span>';
   }
 
+  function sortPdList(list, col, dir, isDrag) {
+    const mul = dir === 'asc' ? 1 : -1;
+    return list.slice().sort((a, b) => {
+      if (col === 'sym') return mul * a.symbol.localeCompare(b.symbol);
+      if (col === 'rate') return mul * ((a.ltp || 0) - (b.ltp || 0));
+      if (col === 'chg') return mul * ((a.pChange || 0) - (b.pChange || 0));
+      // W Point: by default Pullers highest +pts first, Draggers most-negative -pts first
+      if (isDrag && dir === 'desc') return (a.pts || 0) - (b.pts || 0);
+      return mul * ((a.pts || 0) - (b.pts || 0));
+    });
+  }
+  function buildPdGaugeSvg(adv, dec, pullPts, dragPts) {
+    const total = Math.max(1, (adv || 0) + (dec || 0));
+    const advFrac = Math.max(0.03, Math.min(0.97, (adv || 0) / total));
+    const cx = 170, cy = 158, r = 110;
+    const angle = Math.PI * (1 - advFrac); // PI (left) -> 0 (right)
+    const mx = cx + r * Math.cos(angle);
+    const my = cy - r * Math.sin(angle);
+    // Label midpoints along left (green) and right (red) arcs
+    const lAng = Math.PI * (1 - advFrac * 0.5);
+    const rAng = Math.PI * ((1 - advFrac) * 0.5);
+    const lx = cx + r * Math.cos(lAng), ly = cy - r * Math.sin(lAng);
+    const rx = cx + r * Math.cos(rAng), ry = cy - r * Math.sin(rAng);
+    return `<svg viewBox="0 0 340 176" class="pd-gauge-svg" role="img" aria-label="Pullers ${adv} vs Draggers ${dec}">
+      <path d="M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${mx.toFixed(2)} ${my.toFixed(2)}" fill="none" stroke="#16a34a" stroke-width="58" stroke-linecap="butt">
+        <title>Pullers: ${adv} stocks (+${Number(pullPts || 0).toFixed(1)} pts)</title>
+      </path>
+      <path d="M ${mx.toFixed(2)} ${my.toFixed(2)} A ${r} ${r} 0 0 1 ${cx + r} ${cy}" fill="none" stroke="#dc3f4b" stroke-width="58" stroke-linecap="butt">
+        <title>Draggers: ${dec} stocks (${Number(dragPts || 0).toFixed(1)} pts)</title>
+      </path>
+      <line x1="${cx + (r - 29) * Math.cos(angle)}" y1="${cy - (r - 29) * Math.sin(angle)}" x2="${cx + (r + 29) * Math.cos(angle)}" y2="${cy - (r + 29) * Math.sin(angle)}" stroke="var(--bg)" stroke-width="3"/>
+      ${adv > 0 ? `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" fill="#fff" font-size="12" font-weight="700" text-anchor="middle" dominant-baseline="middle">Pullers</text>` : ''}
+      ${dec > 0 ? `<text x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" fill="#fff" font-size="12" font-weight="700" text-anchor="middle" dominant-baseline="middle">Draggers</text>` : ''}
+      <text x="${cx}" y="${cy - 18}" fill="var(--text)" font-size="24" font-weight="800" text-anchor="middle" class="tabular">${adv}/${dec}</text>
+      <text x="${cx}" y="${cy + 4}" fill="var(--dim)" font-size="10.5" font-weight="700" text-anchor="middle">+${Number(pullPts || 0).toFixed(0)}p / ${Number(dragPts || 0).toFixed(0)}p</text>
+    </svg>`;
+  }
+
+  function calcBreakoutPreview() {
+    const mv = ui.movers.data;
+    const out = document.getElementById('pdCalcOut');
+    if (!mv || !Array.isArray(mv.stocks) || !mv.stocks.length || !out) return;
+    const sym = ui.movers.calcSym || mv.stocks[0].symbol;
+    const st = mv.stocks.find(s => s.symbol === sym) || mv.stocks[0];
+    const pct = Number(ui.movers.calcPct);
+    const mvPct = isNaN(pct) ? 0 : pct;
+    const baseIdx = (mv.spot && mv.spot.prevClose) ? mv.spot.prevClose : (mv.spot && mv.spot.ltp) || 25500;
+    const impactPts = round2(baseIdx * ((st.weight || 0) / 100) * (mvPct / 100));
+    const newStock = round2((st.ltp || 0) * (1 + mvPct / 100));
+    const projIdx = round2(((mv.spot && mv.spot.ltp) || baseIdx) + impactPts);
+    out.innerHTML = `
+      <div><span>Stock Wt</span><b class="tabular">${Number(st.weight || 0).toFixed(2)}%</b></div>
+      <div><span>Stock Target</span><b class="tabular">₹${newStock.toLocaleString('en-IN')}</b></div>
+      <div><span>Index W Point Impact</span><b class="tabular ${impactPts >= 0 ? 'txt-win' : 'txt-loss'}">${impactPts >= 0 ? '+' : ''}${impactPts.toFixed(2)} pts</b></div>
+      <div><span>Projected ${esc(mv.index || ui.movers.index)}</span><b class="tabular">${projIdx.toLocaleString('en-IN')}</b></div>
+    `;
+  }
+
   function renderIndexMovers(root) {
     destroyCharts();
     const idx = ui.movers.index || 'NIFTY';
@@ -3540,8 +3598,8 @@
     root.innerHTML = `
       <div class="ph">
         <div>
-          <h1>${label} Pullers &amp; Draggers</h1>
-          <p>See exact point contribution of every stock pulling or dragging the index — spot clean <b>CE/PE momentum</b> vs <b>heavyweight tug-of-war chop</b>.${mv && mv.fetchedAt ? ` · <span class="txt-amber">Updated ${new Date(mv.fetchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}</p>
+          <h1><span class="txt-win">Pullers</span> &amp; <span class="txt-loss">Draggers</span> <span class="tag accent" style="vertical-align:middle;font-size:.58rem">${label}</span></h1>
+          <p>Live side-by-side <b>W Point</b> contributors, Breakout Calculator, Volume Flow &amp; Top 10 Flip Radar.${mv && mv.fetchedAt ? ` · <span class="txt-amber">As on ${new Date(mv.fetchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>` : ''}</p>
         </div>
         <div class="ph-actions">
           <div class="chips">
@@ -3565,19 +3623,51 @@
           <div><b>${esc(mv.verdict.label)}</b><span>${esc(mv.verdict.desc)} · Source: <b>${esc(mv.source)}</b>${mv.approxNote ? ' · ' + esc(mv.approxNote) : ''}</span></div>
         </div>
 
-        <div class="card" style="margin-bottom:16px">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:12px;margin-bottom:10px">
-            <div><span class="txt-dim" style="font-size:.7rem;text-transform:uppercase;font-weight:700">${label} Spot</span><div class="hero-pnl tabular" style="font-size:1.8rem">${mv.spot.ltp.toLocaleString('en-IN')} <span class="${mv.spot.pChange >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1rem">${mv.spot.change >= 0 ? '+' : ''}${mv.spot.change} (${mv.spot.pChange >= 0 ? '+' : ''}${mv.spot.pChange}%)</span></div></div>
-            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:.82rem">
-              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Pullers (${mv.totals.adv})</span><b class="txt-win tabular">+${mv.totals.pullPts.toFixed(1)} pts</b></div>
-              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Draggers (${mv.totals.dec})</span><b class="txt-loss tabular">${mv.totals.dragPts.toFixed(1)} pts</b></div>
-              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Net Contribution</span><b class="${mv.totals.netPts >= 0 ? 'txt-win' : 'txt-loss'} tabular">${mv.totals.netPts >= 0 ? '+' : ''}${mv.totals.netPts.toFixed(1)} pts</b></div>
-              <div><span class="txt-dim" style="display:block;font-size:.66rem;text-transform:uppercase;font-weight:700">Dominance</span><b class="tabular txt-amber">${mv.totals.dominancePct}%</b></div>
-            </div>
+        <div class="pd-hero-wrap">
+          <div class="pd-hero-title">${label}</div>
+          <div class="pd-hero-pill ${mv.spot.pChange >= 0 ? 'up' : 'dn'} tabular">₹${mv.spot.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+          <div class="pd-hero-chg ${mv.spot.pChange >= 0 ? 'txt-win' : 'txt-loss'} tabular">${mv.spot.change >= 0 ? '▲ +' : '▼ '}${mv.spot.change.toFixed(1)} (${mv.spot.pChange >= 0 ? '+' : ''}${mv.spot.pChange.toFixed(2)}%)</div>
+          <div class="pd-hero-ts">As on ${new Date(mv.fetchedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${esc(mv.source)}${mv.approxNote ? ' · ' + esc(mv.approxNote) : ''}</div>
+          ${buildPdGaugeSvg(mv.totals.adv, mv.totals.dec, mv.totals.pullPts, mv.totals.dragPts)}
+          <div class="pd-hero-stats">
+            <div><span class="txt-dim">Pullers</span><b class="txt-win tabular">+${mv.totals.pullPts.toFixed(2)} pts</b></div>
+            <div><span class="txt-dim">Draggers</span><b class="txt-loss tabular">${mv.totals.dragPts.toFixed(2)} pts</b></div>
+            <div><span class="txt-dim">Net W Pts</span><b class="${mv.totals.netPts >= 0 ? 'txt-win' : 'txt-loss'} tabular">${mv.totals.netPts >= 0 ? '+' : ''}${mv.totals.netPts.toFixed(2)} pts</b></div>
+            <div><span class="txt-dim">Dominance</span><b class="txt-amber tabular">${mv.totals.dominancePct}%</b></div>
           </div>
-          <div class="mv-bar"><i class="pull" style="width:${pullPct}%"></i><i class="drag" style="width:${100 - pullPct}%"></i></div>
-          <div style="display:flex;justify-content:space-between;font-size:.68rem;margin-top:5px" class="txt-dim"><span>Advancing: <b class="txt-win">${mv.totals.adv}</b> (${pullPct}% force)</span><span>Flat: ${mv.totals.unch}</span><span>Declining: <b class="txt-loss">${mv.totals.dec}</b> (${100 - pullPct}% force)</span></div>
+          <div class="mv-bar" style="max-width:520px;margin:10px auto 0"><i class="pull" style="width:${pullPct}%"></i><i class="drag" style="width:${100 - pullPct}%"></i></div>
         </div>
+
+        ${(function () {
+          const pdCol = ui.movers.pdSortCol || 'pts';
+          const pdDir = ui.movers.pdSortDir || 'desc';
+          const pullAll = sortPdList((mv.stocks || []).filter(r => r.pts >= 0), pdCol, pdDir, false);
+          const dragAll = sortPdList((mv.stocks || []).filter(r => r.pts < 0), pdCol, pdDir, true);
+          const sArrow = c => pdCol === c ? (pdDir === 'desc' ? ' ▼' : ' ▲') : ' ⇅';
+          const thBtn = (c, txt, align) => `<th style="${align ? 'text-align:' + align : ''}"><button type="button" class="pd-sort-btn ${pdCol === c ? 'on' : ''}" onclick="TK.sortPdTables('${c}')">${txt}${sArrow(c)}</button></th>`;
+          const renderSide = (list, isPull) => `
+            <div class="pd-card ${isPull ? 'pd-green' : 'pd-red'}">
+              <div class="pd-head">
+                <b>${isPull ? 'Pullers' : 'Draggers'} (${list.length})</b>
+                <span class="tabular">${isPull ? '+' + mv.totals.pullPts.toFixed(2) : mv.totals.dragPts.toFixed(2)} W Pts</span>
+              </div>
+              <div class="tbl-wrap">
+                <table class="tbl pd-tbl">
+                  <thead><tr>${thBtn('sym', 'Symbol', '')}${thBtn('rate', 'Rate', '')}${thBtn('chg', 'Change', '')}${thBtn('pts', 'W Point', 'right')}</tr></thead>
+                  <tbody>${list.length ? list.map(r => {
+                    const barW = Math.min(100, Math.round((Math.abs(r.pts || 0) / maxAbsPts) * 100));
+                    return `<tr class="pd-tr" onclick="TK.openStockNewsModal('${esc(r.symbol)}')" title="Click for ${esc(r.symbol)} news &amp; results · Wt ${r.weight.toFixed(2)}%">
+                      <td><b>${esc(r.symbol)}</b><small class="pd-wt">${r.weight.toFixed(2)}%${r.volSignal && r.volSignal !== 'FLAT' ? ' · ' + esc(r.volSignal) : ''}</small></td>
+                      <td class="tabular">₹${r.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td class="tabular pd-chg">${r.change >= 0 ? '' : ''}${r.change.toFixed(1)}(${r.pChange >= 0 ? '' : ''}${r.pChange.toFixed(2)}%)</td>
+                      <td style="text-align:right;position:relative;min-width:74px" class="tabular"><span class="pd-heat ${isPull ? 'up' : 'dn'}" style="width:${barW}%"></span><b style="position:relative;z-index:1">${r.pts.toFixed(2)}</b></td>
+                    </tr>`;
+                  }).join('') : `<tr><td colspan="4" class="txt-dim" style="text-align:center;padding:18px">No ${isPull ? 'pullers' : 'draggers'} right now.</td></tr>`}</tbody>
+                </table>
+              </div>
+            </div>`;
+          return `<div class="pd-compare">${renderSide(pullAll, true)}${renderSide(dragAll, false)}</div>`;
+        })()}
 
         ${vf ? `<div class="card vol-card ${vf.cls}" style="margin-bottom:16px">
           <div class="sec-h" style="margin-top:0;margin-bottom:10px">
@@ -3651,16 +3741,22 @@
           </div>
         </div>
 
-        <div class="grid-2" style="margin-bottom:16px">
-          <div class="card">
-            <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-arrow-trend-up txt-win"></i> Top Pullers</h2><b class="txt-win tabular">+${mv.totals.pullPts.toFixed(1)} pts</b></div>
-            ${mv.topPullers.length ? mv.topPullers.slice(0, 8).map(r => `<div class="mv-row" style="cursor:pointer" title="Click for ${esc(r.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(r.symbol)}')"><b>${esc(r.symbol)} <small class="txt-dim">${r.weight.toFixed(1)}%</small></b><div class="mv-mini"><i class="up" style="width:${Math.round((Math.abs(r.pts) / maxAbsPts) * 100)}%"></i></div><span class="tabular txt-dim">${r.pChange >= 0 ? '+' : ''}${r.pChange.toFixed(2)}%</span><b class="tabular txt-win">+${r.pts.toFixed(1)}</b></div>`).join('') : '<p class="txt-dim" style="font-size:.76rem">No stocks pulling up.</p>'}
-          </div>
-          <div class="card">
-            <div class="sec-h" style="margin-top:0"><h2><i class="fas fa-arrow-trend-down txt-loss"></i> Top Draggers</h2><b class="txt-loss tabular">${mv.totals.dragPts.toFixed(1)} pts</b></div>
-            ${mv.topDraggers.length ? mv.topDraggers.slice(0, 8).map(r => `<div class="mv-row" style="cursor:pointer" title="Click for ${esc(r.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(r.symbol)}')"><b>${esc(r.symbol)} <small class="txt-dim">${r.weight.toFixed(1)}%</small></b><div class="mv-mini"><i class="dn" style="width:${Math.round((Math.abs(r.pts) / maxAbsPts) * 100)}%"></i></div><span class="tabular txt-dim">${r.pChange.toFixed(2)}%</span><b class="tabular txt-loss">${r.pts.toFixed(1)}</b></div>`).join('') : '<p class="txt-dim" style="font-size:.76rem">No stocks dragging down.</p>'}
-          </div>
-        </div>
+        ${(function () {
+          const hwOpts = mv.stocks.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0));
+          const selSym = ui.movers.calcSym || (hwOpts[0] && hwOpts[0].symbol) || '';
+          return `<div class="card" style="margin-bottom:16px">
+            <div class="sec-h" style="margin-top:0;margin-bottom:10px">
+              <h2><i class="fas fa-calculator txt-amber"></i> Breakout Move Calculator <span class="sub">Estimate ${label} point impact if a heavyweight moves</span></h2>
+              <span class="tag">${label} Live: ₹${mv.spot.ltp.toLocaleString('en-IN')}</span>
+            </div>
+            <div class="pd-calc-bar">
+              <label><span>Script Name</span><select id="pdCalcSym" onchange="TK.setPdCalc(this.value, null)">${hwOpts.map(s => `<option value="${esc(s.symbol)}" ${s.symbol === selSym ? 'selected' : ''}>${esc(s.symbol)} (${s.weight.toFixed(2)}% wt)</option>`).join('')}</select></label>
+              <label><span>Move % (+ or -)</span><input type="number" step="0.25" value="${esc(String(ui.movers.calcPct))}" oninput="TK.setPdCalc(null, this.value)"></label>
+              <div class="chips" style="align-self:flex-end">${[-2, -1, 1, 2, 3].map(v => `<button type="button" class="chip" onclick="TK.setPdCalc(null, ${v})">${v > 0 ? '+' : ''}${v}%</button>`).join('')}</div>
+            </div>
+            <div class="pd-calc-out" id="pdCalcOut"></div>
+          </div>`;
+        })()}
 
         <div class="card">
           <div class="sec-h" style="margin-top:0">
@@ -3721,7 +3817,7 @@
         })()}
       </div>
 `;
-    if (mv) drawMoversCharts(mv, trend, sec);
+    if (mv) { drawMoversCharts(mv, trend, sec); calcBreakoutPreview(); }
   }
 
   /* ===================== 2. CALENDAR HEATMAP ===================== */
@@ -5492,6 +5588,16 @@
     fetchIndexMovers,
     setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversFilter: f => { ui.movers.filter = f; renderIndexMovers(document.getElementById('viewRoot')); },
+    sortPdTables: col => {
+      if (ui.movers.pdSortCol === col) ui.movers.pdSortDir = ui.movers.pdSortDir === 'desc' ? 'asc' : 'desc';
+      else { ui.movers.pdSortCol = col; ui.movers.pdSortDir = col === 'sym' ? 'asc' : 'desc'; }
+      renderIndexMovers(document.getElementById('viewRoot'));
+    },
+    setPdCalc: (sym, pct) => {
+      if (sym != null) ui.movers.calcSym = sym;
+      if (pct != null && pct !== '') ui.movers.calcPct = Number(pct);
+      calcBreakoutPreview();
+    },
     setMoversMode: m => { ui.movers.mode = m === 'nse' ? 'nse' : 'fast'; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversSort: s => { ui.movers.sort = s; renderIndexMovers(document.getElementById('viewRoot')); },
     setMoversQ: q => { ui.movers.q = q; renderIndexMovers(document.getElementById('viewRoot')); },

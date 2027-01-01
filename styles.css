@@ -747,3 +747,50 @@ tr.atm-row td{background:rgba(var(--amber-rgb),.1)!important}
 .flip-card.loss{border-color:rgba(var(--loss-rgb),.45)}
 tr.flip-row-bull td{background:rgba(var(--win-rgb),.09)!important}
 tr.flip-row-bear td{background:rgba(var(--loss-rgb),.09)!important}
+
+/* Side-by-side Pullers & Draggers (GOC-style Hero Pill, Semi-Circle Gauge & Full 50-Stock Tables) */
+.pd-hero-wrap{text-align:center;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:18px 16px 14px;margin-bottom:16px}
+.pd-hero-title{font-size:1.18rem;font-weight:800;letter-spacing:-.01em;margin-bottom:6px}
+.pd-hero-pill{display:inline-block;padding:6px 20px;border-radius:10px;font-size:1.95rem;font-weight:900;letter-spacing:-.02em;color:#fff;line-height:1.1}
+.pd-hero-pill.up{background:#22b13b;box-shadow:0 6px 20px rgba(34,177,59,.28)}
+.pd-hero-pill.dn{background:#dc3f4b;box-shadow:0 6px 20px rgba(220,63,75,.28)}
+.pd-hero-chg{font-size:.98rem;font-weight:800;margin-top:6px}
+.pd-hero-ts{font-size:.7rem;color:var(--dim);margin-top:3px}
+.pd-gauge-svg{display:block;width:100%;max-width:340px;height:auto;margin:10px auto 6px}
+.pd-hero-stats{display:flex;justify-content:center;gap:22px;flex-wrap:wrap;margin-top:4px;font-size:.82rem}
+.pd-hero-stats span{display:block;font-size:.63rem;text-transform:uppercase;font-weight:700;letter-spacing:.04em}
+
+.pd-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:16px;align-items:start}
+.pd-card{border-radius:14px;overflow:hidden;border:1px solid var(--line);background:var(--surface)}
+.pd-card.pd-green{border-color:rgba(22,163,74,.45);background:linear-gradient(180deg,rgba(22,163,74,.14),rgba(22,163,74,.05))}
+.pd-card.pd-red{border-color:rgba(220,63,75,.45);background:linear-gradient(180deg,rgba(220,63,75,.14),rgba(220,63,75,.05))}
+.pd-head{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;font-size:.84rem;font-weight:800}
+.pd-green .pd-head{background:rgba(22,163,74,.26);color:#bbf7d0;border-bottom:1px solid rgba(22,163,74,.32)}
+.pd-red .pd-head{background:rgba(220,63,75,.26);color:#fecaca;border-bottom:1px solid rgba(220,63,75,.32)}
+body.light .pd-green .pd-head{color:#14532d}
+body.light .pd-red .pd-head{color:#7f1d1d}
+.pd-sort-btn{background:none;border:0;padding:0;color:var(--text);opacity:.86;font:inherit;font-weight:700;cursor:pointer;white-space:nowrap}
+.pd-sort-btn:hover,.pd-sort-btn.on{opacity:1}
+.pd-tbl td{padding:7px 10px!important;font-size:.77rem;border-bottom:1px solid rgba(255,255,255,.06)}
+body.light .pd-tbl td{border-bottom:1px solid rgba(0,0,0,.06)}
+.pd-green .pd-tbl thead th{background:rgba(22,163,74,.16);color:#86efac}
+.pd-red .pd-tbl thead th{background:rgba(220,63,75,.16);color:#fca5a5}
+body.light .pd-green .pd-tbl thead th{color:#166534}
+body.light .pd-red .pd-tbl thead th{color:#991b1b}
+.pd-wt{display:block;font-size:.6rem;color:var(--dim);font-weight:500}
+.pd-chg{white-space:nowrap;font-weight:600}
+.pd-tr{cursor:pointer}
+.pd-green .pd-tr:hover td{background:rgba(22,163,74,.16)}
+.pd-red .pd-tr:hover td{background:rgba(220,63,75,.16)}
+.pd-heat{position:absolute;top:2px;bottom:2px;right:0;border-radius:4px 0 0 4px;opacity:.2;pointer-events:none}
+.pd-heat.up{background:#22c55e}
+.pd-heat.dn{background:#ef4444}
+@media (max-width:600px){.pd-hero-pill{font-size:1.55rem;padding:5px 14px}.pd-tbl td{padding:6px 7px!important;font-size:.71rem}}
+.pd-calc-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
+.pd-calc-bar label{display:flex;flex-direction:column;gap:4px;font-size:.66rem;text-transform:uppercase;color:var(--dim);font-weight:700;min-width:150px}
+.pd-calc-bar select,.pd-calc-bar input{padding:7px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.82rem;font-weight:600;outline:none}
+.pd-calc-out{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.pd-calc-out>div{background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.pd-calc-out span{display:block;font-size:.61rem;text-transform:uppercase;color:var(--dim);font-weight:700;margin-bottom:2px}
+.pd-calc-out b{font-size:1rem;font-weight:800}
+@media (max-width:920px){.pd-compare{grid-template-columns:1fr}.pd-calc-out{grid-template-columns:repeat(2,minmax(0,1fr))}}
