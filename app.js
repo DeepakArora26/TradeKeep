@@ -3825,7 +3825,13 @@
     const smc = analyzeSmc15m(mp);
     const tf = ui.market.fvgTf || (tech && tech.interval) || '15min';
     const bars = buildTvBars(candles, tf, mp.date || localDay());
-    const ov = ui.market.tvOv || (ui.market.tvOv = { fvg: true, traps: true, liq: true, ob: true, vwap: true });
+    const ov = ui.market.tvOv || (ui.market.tvOv = (function () {
+      try {
+        const s = JSON.parse(localStorage.getItem('tk_tv_ov_v1') || 'null');
+        if (s && typeof s === 'object') return s;
+      } catch (e) {}
+      return { fvg: true, traps: false, sweeps: false, liq: false, ob: false, vwap: false };
+    })());
     const isLight = document.body.classList.contains('light');
     wrap.innerHTML = '';
 
@@ -3870,13 +3876,14 @@
     }
     if (ov.vwap && tech && tech.vwap) addLine(tech.vwap, 'VWAP', '#f59e0b', 1, 1);
     if (ov.fvg) {
-      (fvgs.bull || []).slice(0, 2).forEach((z, idx) => {
-        addLine(z.high, `BullFVG${idx ? idx + 1 : ''} Hi`, 'rgba(16,185,129,.8)', 2, 1);
-        addLine(z.low, `BullFVG${idx ? idx + 1 : ''} Lo`, 'rgba(16,185,129,.8)', 2, 1);
+      // Show only the nearest 1 Bull & 1 Bear FVG on chart so price scale stays clean!
+      (fvgs.bull || []).slice(0, 1).forEach(z => {
+        addLine(z.high, 'Bull FVG Hi', 'rgba(16,185,129,.85)', 2, 1);
+        addLine(z.low, 'Bull FVG Lo', 'rgba(16,185,129,.85)', 2, 1);
       });
-      (fvgs.bear || []).slice(0, 2).forEach((z, idx) => {
-        addLine(z.high, `BearFVG${idx ? idx + 1 : ''} Hi`, 'rgba(239,68,68,.8)', 2, 1);
-        addLine(z.low, `BearFVG${idx ? idx + 1 : ''} Lo`, 'rgba(239,68,68,.8)', 2, 1);
+      (fvgs.bear || []).slice(0, 1).forEach(z => {
+        addLine(z.high, 'Bear FVG Hi', 'rgba(239,68,68,.85)', 2, 1);
+        addLine(z.low, 'Bear FVG Lo', 'rgba(239,68,68,.85)', 2, 1);
       });
     }
     if (ov.ob && smc) {
@@ -3895,15 +3902,15 @@
           : { time: bar.time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: 'BR' });
       });
     }
-    if (ov.traps) {
+    if (ov.sweeps) {
       const hl = analyzeDayHLSweep(mp);
       if (hl && Array.isArray(hl.sweeps)) {
         hl.sweeps.forEach(sw => {
           const bar = bars[sw.idx];
           if (!bar) return;
           marks.push(sw.type === 'HIGH_SWEEP'
-            ? { time: bar.time, position: 'aboveBar', color: '#f97316', shape: 'arrowDown', text: 'DH-SWP' }
-            : { time: bar.time, position: 'belowBar', color: '#06b6d4', shape: 'arrowUp', text: 'DL-SWP' });
+            ? { time: bar.time, position: 'aboveBar', color: '#f97316', shape: 'arrowDown', text: 'DH' }
+            : { time: bar.time, position: 'belowBar', color: '#06b6d4', shape: 'arrowUp', text: 'DL' });
         });
       }
     }
@@ -4158,7 +4165,7 @@
               <div class="tv-hud">
                 <div id="tvOhlcHud" class="tv-ohlc">Hover candles for OHLC · Drag to pan · Scroll/pinch to zoom</div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-                  ${(function(){const ov=ui.market.tvOv||{fvg:true,traps:true,liq:true,ob:true,vwap:true};return [['fvg','FVG'],['traps','Traps'],['liq','PDH/PDL'],['ob','OB'],['vwap','VWAP']].map(x=>`<button type="button" class="chip ${ov[x[0]]?'active':''}" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvOv('${x[0]}')">${x[1]}</button>`).join('');})()}
+                  ${(function(){const ov=ui.market.tvOv||(function(){try{const s=JSON.parse(localStorage.getItem('tk_tv_ov_v1')||'null');if(s&&typeof s==='object')return s;}catch(e){}return{fvg:true,traps:false,sweeps:false,liq:false,ob:false,vwap:false};})();return `<button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.setTvPreset('none')" title="Clean candles only">Clean</button>` + [['fvg','FVG'],['traps','Traps'],['sweeps','H/L Sweep'],['liq','PDH/PDL'],['ob','OB'],['vwap','VWAP']].map(x=>`<button type="button" class="chip ${ov[x[0]]?'active':''}" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvOv('${x[0]}')">${x[1]}</button>`).join('') + `<button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.setTvPreset('all')" title="Show all indicators">All</button>`;})()}
                   <button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.fitTvChart()" title="Reset zoom"><i class="fas fa-compress"></i> Fit</button>
                   <button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvFull()" title="Toggle fullscreen"><i class="fas ${ui.market.tvFull ? 'fa-minimize' : 'fa-maximize'}"></i></button>
                 </div>
@@ -7492,10 +7499,23 @@
     setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); syncRouteHash('market', u, true); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
     setMarketTab: t => { ui.market.tab = t; try { localStorage.setItem('tk_mp_tab', t); } catch (e) {} renderMarketPulse(document.getElementById('viewRoot')); },
     toggleTvOv: k => {
-      if (!ui.market.tvOv) ui.market.tvOv = { fvg: true, traps: true, liq: true, ob: true, vwap: true };
+      if (!ui.market.tvOv) {
+        try { ui.market.tvOv = JSON.parse(localStorage.getItem('tk_tv_ov_v1') || 'null'); } catch (e) {}
+        if (!ui.market.tvOv || typeof ui.market.tvOv !== 'object') ui.market.tvOv = { fvg: true, traps: false, sweeps: false, liq: false, ob: false, vwap: false };
+      }
       ui.market.tvOv[k] = !ui.market.tvOv[k];
-      if (ui.market.data) drawFvgCandleCanvas(ui.market.data);
+      try { localStorage.setItem('tk_tv_ov_v1', JSON.stringify(ui.market.tvOv)); } catch (e) {}
+      const sy = window.scrollY || 0;
       renderMarketPulse(document.getElementById('viewRoot'));
+      try { window.scrollTo(0, sy); } catch (e) {}
+    },
+    setTvPreset: mode => {
+      const on = mode === 'all';
+      ui.market.tvOv = { fvg: on, traps: on, sweeps: on, liq: on, ob: on, vwap: on };
+      try { localStorage.setItem('tk_tv_ov_v1', JSON.stringify(ui.market.tvOv)); } catch (e) {}
+      const sy = window.scrollY || 0;
+      renderMarketPulse(document.getElementById('viewRoot'));
+      try { window.scrollTo(0, sy); } catch (e) {}
     },
     fitTvChart: () => { try { if (_tvChartInst) _tvChartInst.timeScale().fitContent(); } catch (e) {} },
     toggleTvFull: () => {
