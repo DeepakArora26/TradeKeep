@@ -2090,7 +2090,7 @@
       b.classList.toggle('active', v === ui.view || (v === 'more' && ['paper', 'calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
     });
   }
-  function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
+  function destroyCharts() { destroyTvChart(); Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
   const VALID_VIEWS = ['home', 'market', 'movers', 'paper', 'calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'];
   function getRouteFromHash() {
     try {
@@ -3686,121 +3686,148 @@
     };
   }
 
+  let _tvChartInst = null;
+  let _tvResizeObs = null;
+  function destroyTvChart() {
+    try { if (_tvResizeObs) { _tvResizeObs.disconnect(); _tvResizeObs = null; } } catch (e) {}
+    try { if (_tvChartInst) { _tvChartInst.remove(); _tvChartInst = null; } } catch (e) {}
+  }
+  function buildTvBars(candles, tf, baseDateIso) {
+    const stepMap = { '5min': 300, '10min': 600, '15min': 900, '30min': 1800, '60min': 3600, 'D': 86400 };
+    const step = stepMap[tf] || 900;
+    const baseMs = Date.parse((baseDateIso || localDay()) + 'T09:15:00+05:30') || Date.now();
+    // Convert raw candles into strictly ascending Unix timestamps (IST offset shifted for clean axis display)
+    const istShift = 5.5 * 3600;
+    const out = [];
+    let lastT = 0;
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      let t = Math.floor(baseMs / 1000) - (candles.length - 1 - i) * step + istShift;
+      // If candle has full parseable timestamp string, use exact epoch!
+      if (c.fullTs && !isNaN(Date.parse(c.fullTs))) {
+        t = Math.floor(Date.parse(c.fullTs) / 1000) + istShift;
+      }
+      if (t <= lastT) t = lastT + step;
+      lastT = t;
+      out.push({
+        time: t,
+        open: Number(c.o),
+        high: Number(c.h),
+        low: Number(c.l),
+        close: Number(c.c),
+        rawTs: c.ts || ''
+      });
+    }
+    return out;
+  }
+
   function drawFvgCandleCanvas(mp) {
-    const cv = document.getElementById('fvgCandleCanvas');
+    destroyTvChart();
+    const wrap = document.getElementById('tvFvgChart');
     const tech = mp && mp.technicals;
     const candles = tech && Array.isArray(tech.recentCandles) ? tech.recentCandles : [];
     const fvgs = (tech && tech.fvgs) || { bull: [], bear: [] };
-    if (!cv || !candles.length || typeof cv.getContext !== 'function') return;
-    const ctx = cv.getContext('2d');
-    if (!ctx || !ctx.fillRect) return;
+    if (!wrap || !candles.length) return;
+    if (typeof LightweightCharts === 'undefined' || !LightweightCharts.createChart) {
+      wrap.innerHTML = '<div class="empty" style="padding:36px"><p>Interactive chart library failed to load (check internet/CDN) — refresh once.</p></div>';
+      return;
+    }
     const smc = analyzeSmc15m(mp);
-    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const W = Math.max(320, cv.clientWidth || 680);
-    const H = 285;
-    cv.width = W * dpr; cv.height = H * dpr;
-    ctx.scale && ctx.scale(dpr, dpr);
+    const tf = ui.market.fvgTf || (tech && tech.interval) || '15min';
+    const bars = buildTvBars(candles, tf, mp.date || localDay());
+    const ov = ui.market.tvOv || (ui.market.tvOv = { fvg: true, traps: true, liq: true, ob: true, vwap: true });
     const isLight = document.body.classList.contains('light');
-    const padL = 10, padR = 64, padT = 20, padB = 24;
-    let minP = Infinity, maxP = -Infinity;
-    candles.forEach(c => { if (c.l < minP) minP = c.l; if (c.h > maxP) maxP = c.h; });
-    (fvgs.bull || []).concat(fvgs.bear || []).forEach(z => { if (z.low < minP && z.low > minP * 0.96) minP = z.low; if (z.high > maxP && z.high < maxP * 1.04) maxP = z.high; });
-    if (smc && smc.pdh && smc.pdh < maxP * 1.02 && smc.pdh > minP * 0.98) { maxP = Math.max(maxP, smc.pdh); }
-    if (smc && smc.pdl && smc.pdl > minP * 0.98 && smc.pdl < maxP * 1.02) { minP = Math.min(minP, smc.pdl); }
-    const span = Math.max(10, maxP - minP);
-    minP -= span * 0.08; maxP += span * 0.08;
-    const toY = p => padT + ((maxP - p) / (maxP - minP)) * (H - padT - padB);
-    const cw = (W - padL - padR) / candles.length;
+    wrap.innerHTML = '';
 
-    ctx.clearRect(0, 0, W, H);
-    // Grid lines
-    ctx.strokeStyle = isLight ? 'rgba(0,0,0,.07)' : 'rgba(255,255,255,.07)';
-    ctx.fillStyle = isLight ? '#525e58' : '#8b9893';
-    ctx.font = '10px Inter, sans-serif';
-    for (let g = 0; g <= 4; g++) {
-      const p = minP + ((maxP - minP) * g / 4);
-      const y = toY(p);
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-      ctx.fillText(String(Math.round(p)), W - padR + 5, y + 3);
-    }
-    // Order Block faint outlines (SMC)
-    if (smc && smc.bullOB && smc.bullOB.high >= minP && smc.bullOB.low <= maxP) {
-      const y1 = toY(smc.bullOB.high), y2 = toY(smc.bullOB.low);
-      ctx.strokeStyle = 'rgba(6,182,212,.5)'; ctx.setLineDash([2, 2]);
-      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1)); ctx.setLineDash([]);
-    }
-    if (smc && smc.bearOB && smc.bearOB.high >= minP && smc.bearOB.low <= maxP) {
-      const y1 = toY(smc.bearOB.high), y2 = toY(smc.bearOB.low);
-      ctx.strokeStyle = 'rgba(168,85,247,.5)'; ctx.setLineDash([2, 2]);
-      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1)); ctx.setLineDash([]);
-    }
-    // Shaded FVG zones extending right
-    (fvgs.bull || []).forEach(z => {
-      const y1 = toY(z.high), y2 = toY(z.low);
-      ctx.fillStyle = z.status === 'OPEN' ? 'rgba(16,185,129,.22)' : 'rgba(16,185,129,.11)';
-      ctx.fillRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
-      ctx.strokeStyle = 'rgba(16,185,129,.55)';
-      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
+    const chart = LightweightCharts.createChart(wrap, {
+      width: Math.max(300, wrap.clientWidth || 720),
+      height: wrap.clientHeight || 420,
+      layout: {
+        background: { color: isLight ? '#ffffff' : '#0d1110' },
+        textColor: isLight ? '#334155' : '#9aa5a0',
+        fontFamily: 'Inter, sans-serif',
+        fontSize: 11
+      },
+      grid: {
+        vertLines: { color: isLight ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.045)' },
+        horzLines: { color: isLight ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.045)' }
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode ? LightweightCharts.CrosshairMode.Normal : 0 },
+      rightPriceScale: { borderColor: isLight ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.1)', scaleMargins: { top: 0.1, bottom: 0.12 } },
+      timeScale: { borderColor: isLight ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.1)', timeVisible: tf !== 'D', secondsVisible: false },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
     });
-    (fvgs.bear || []).forEach(z => {
-      const y1 = toY(z.high), y2 = toY(z.low);
-      ctx.fillStyle = z.status === 'OPEN' ? 'rgba(239,68,68,.22)' : 'rgba(239,68,68,.11)';
-      ctx.fillRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
-      ctx.strokeStyle = 'rgba(239,68,68,.55)';
-      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
+    _tvChartInst = chart;
+
+    const series = chart.addCandlestickSeries({
+      upColor: '#16a34a', downColor: '#ef4444',
+      borderVisible: false,
+      wickUpColor: '#22c55e', wickDownColor: '#f87171'
     });
-    // PDH (BSL) & PDL (SSL) Liquidity lines
-    const drawLvl = (price, lbl, col) => {
-      if (!price || price < minP || price > maxP) return;
-      const y = toY(price);
-      ctx.strokeStyle = col; ctx.setLineDash([5, 3]); ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = col; ctx.font = '700 9px Inter, sans-serif';
-      ctx.fillText(lbl, padL + 4, Math.max(11, y - 3));
+    series.setData(bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+
+    // FVG Price Lines (clean shaded-band markers on price scale!)
+    const addLine = (price, title, color, style, width) => {
+      if (!price || isNaN(price)) return;
+      try {
+        series.createPriceLine({ price: Number(price), color, lineWidth: width || 1, lineStyle: style != null ? style : 2, axisLabelVisible: true, title });
+      } catch (e) {}
     };
-    if (smc) {
-      drawLvl(smc.pdh, `PDH/BSL ${Math.round(smc.pdh || 0)}`, '#f87171');
-      drawLvl(smc.pdl, `PDL/SSL ${Math.round(smc.pdl || 0)}`, '#34d399');
+    if (ov.liq && smc) {
+      if (smc.pdh) addLine(smc.pdh, 'PDH/BSL', '#f87171', 2, 1);
+      if (smc.pdl) addLine(smc.pdl, 'PDL/SSL', '#34d399', 2, 1);
     }
-    // Candlesticks
-    candles.forEach((c, i) => {
-      const x = padL + i * cw + cw * 0.5;
-      const bull = c.c >= c.o;
-      const col = bull ? '#22c55e' : '#ef4444';
-      ctx.strokeStyle = col; ctx.fillStyle = col;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(x, toY(c.h)); ctx.lineTo(x, toY(c.l)); ctx.stroke();
-      const top = toY(Math.max(c.o, c.c)), bot = toY(Math.min(c.o, c.c));
-      const bw = Math.max(3, cw * 0.62);
-      ctx.fillRect(x - bw / 2, top, bw, Math.max(1.5, bot - top));
-      if (i % Math.max(1, Math.floor(candles.length / 6)) === 0) {
-        ctx.fillStyle = isLight ? '#64748b' : '#7b879e';
-        ctx.font = '10px Inter, sans-serif';
-        ctx.fillText(c.ts || '', x - 12, H - 7);
-      }
-    });
-    // Trap markers (BT = Bull Trap ▼, BR = Bear Trap ▲)
-    if (smc && smc.traps) {
-      smc.traps.forEach(tr => {
-        const x = padL + tr.idx * cw + cw * 0.5;
-        ctx.font = '800 9px Inter, sans-serif';
-        if (tr.type === 'BULL_TRAP') {
-          ctx.fillStyle = '#ef4444';
-          ctx.fillText('BT▼', x - 10, Math.max(11, toY(tr.price) - 5));
-        } else {
-          ctx.fillStyle = '#10b981';
-          ctx.fillText('BR▲', x - 10, Math.min(H - 22, toY(tr.price) + 12));
-        }
+    if (ov.vwap && tech && tech.vwap) addLine(tech.vwap, 'VWAP', '#f59e0b', 1, 1);
+    if (ov.fvg) {
+      (fvgs.bull || []).slice(0, 2).forEach((z, idx) => {
+        addLine(z.high, `BullFVG${idx ? idx + 1 : ''} Hi`, 'rgba(16,185,129,.8)', 2, 1);
+        addLine(z.low, `BullFVG${idx ? idx + 1 : ''} Lo`, 'rgba(16,185,129,.8)', 2, 1);
+      });
+      (fvgs.bear || []).slice(0, 2).forEach((z, idx) => {
+        addLine(z.high, `BearFVG${idx ? idx + 1 : ''} Hi`, 'rgba(239,68,68,.8)', 2, 1);
+        addLine(z.low, `BearFVG${idx ? idx + 1 : ''} Lo`, 'rgba(239,68,68,.8)', 2, 1);
       });
     }
-    // Live Spot line
-    const sp = mp.spot && mp.spot.ltp;
-    if (sp && sp >= minP && sp <= maxP) {
-      const sy = toY(sp);
-      ctx.strokeStyle = '#f59e0b'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.4;
-      ctx.beginPath(); ctx.moveTo(padL, sy); ctx.lineTo(W - padR, sy); ctx.stroke();
-      ctx.setLineDash([]);
+    if (ov.ob && smc) {
+      if (smc.bullOB) addLine(smc.bullOB.low, 'Bull OB', '#06b6d4', 3, 1);
+      if (smc.bearOB) addLine(smc.bearOB.high, 'Bear OB', '#a855f7', 3, 1);
+    }
+
+    // Bull Trap (BT▼) & Bear Trap (BR▲) markers pinned on exact sweep candles!
+    if (ov.traps && smc && Array.isArray(smc.traps) && smc.traps.length) {
+      const marks = smc.traps.map(tr => {
+        const bar = bars[tr.idx];
+        if (!bar) return null;
+        return tr.type === 'BULL_TRAP'
+          ? { time: bar.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'BT' }
+          : { time: bar.time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: 'BR' };
+      }).filter(Boolean).sort((a, b) => a.time - b.time);
+      try { if (marks.length) series.setMarkers(marks); } catch (e) {}
+    }
+
+    // Live Hover OHLC Readout in HUD
+    const hud = document.getElementById('tvOhlcHud');
+    const showBar = b => {
+      if (!hud || !b) return;
+      const pct = b.open ? round2(((b.close - b.open) / b.open) * 100) : 0;
+      const cls = b.close >= b.open ? 'txt-win' : 'txt-loss';
+      hud.innerHTML = `<b class="txt-amber">${esc(mp.underlying || 'NIFTY')} · ${esc(tf)}</b> <span>O:<b>${b.open.toFixed(1)}</b></span> <span>H:<b class="txt-win">${b.high.toFixed(1)}</b></span> <span>L:<b class="txt-loss">${b.low.toFixed(1)}</b></span> <span>C:<b class="${cls}">${b.close.toFixed(1)}</b></span> <small class="${cls}">(${pct >= 0 ? '+' : ''}${pct}%)</small>`;
+    };
+    showBar(bars[bars.length - 1]);
+    chart.subscribeCrosshairMove(param => {
+      if (!param || !param.seriesData) { showBar(bars[bars.length - 1]); return; }
+      const d = param.seriesData.get(series);
+      if (d) showBar(d);
+    });
+    chart.timeScale().fitContent();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      _tvResizeObs = new ResizeObserver(() => {
+        if (!wrap || !_tvChartInst) return;
+        try { _tvChartInst.applyOptions({ width: Math.max(280, wrap.clientWidth), height: wrap.clientHeight || 420 }); } catch (e) {}
+      });
+      _tvResizeObs.observe(wrap);
     }
   }
 
@@ -4021,7 +4048,17 @@
           </div>
           ${tech && tech.recentCandles && tech.recentCandles.length ? `
             ${fv && fv.activeHit ? `<div class="sig-item ${fv.activeHit.type === 'BULL' ? 'ok' : 'stop'}" style="margin-bottom:10px"><i class="fas fa-crosshairs"></i><div><b>${fv.activeHit.type === 'BULL' ? 'Bullish FVG Retest — Watch CE Bounce!' : 'Bearish FVG Retest — Watch PE Rejection!'}</b><span>${esc(fv.activeHit.note)}</span></div></div>` : ''}
-            <canvas id="fvgCandleCanvas" style="width:100%;height:285px;display:block;border-radius:10px;background:var(--chip);margin-bottom:10px"></canvas>
+            <div id="tvWrap" class="tv-wrap ${ui.market.tvFull ? 'tv-full' : ''}">
+              <div class="tv-hud">
+                <div id="tvOhlcHud" class="tv-ohlc">Hover candles for OHLC · Drag to pan · Scroll/pinch to zoom</div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+                  ${(function(){const ov=ui.market.tvOv||{fvg:true,traps:true,liq:true,ob:true,vwap:true};return [['fvg','FVG'],['traps','Traps'],['liq','PDH/PDL'],['ob','OB'],['vwap','VWAP']].map(x=>`<button type="button" class="chip ${ov[x[0]]?'active':''}" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvOv('${x[0]}')">${x[1]}</button>`).join('');})()}
+                  <button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.fitTvChart()" title="Reset zoom"><i class="fas fa-compress"></i> Fit</button>
+                  <button type="button" class="chip" style="padding:2px 8px;font-size:.63rem" onclick="TK.toggleTvFull()" title="Toggle fullscreen"><i class="fas ${ui.market.tvFull ? 'fa-minimize' : 'fa-maximize'}"></i></button>
+                </div>
+              </div>
+              <div id="tvFvgChart" class="tv-box"></div>
+            </div>
             ${(function () {
               const smc = analyzeSmc15m(mp);
               if (!smc) return '';
@@ -7300,6 +7337,17 @@
     fillPlanFromPulse,
     setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); syncRouteHash('market', u, true); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
     setMarketTab: t => { ui.market.tab = t; try { localStorage.setItem('tk_mp_tab', t); } catch (e) {} renderMarketPulse(document.getElementById('viewRoot')); },
+    toggleTvOv: k => {
+      if (!ui.market.tvOv) ui.market.tvOv = { fvg: true, traps: true, liq: true, ob: true, vwap: true };
+      ui.market.tvOv[k] = !ui.market.tvOv[k];
+      if (ui.market.data) drawFvgCandleCanvas(ui.market.data);
+      renderMarketPulse(document.getElementById('viewRoot'));
+    },
+    fitTvChart: () => { try { if (_tvChartInst) _tvChartInst.timeScale().fitContent(); } catch (e) {} },
+    toggleTvFull: () => {
+      ui.market.tvFull = !ui.market.tvFull;
+      renderMarketPulse(document.getElementById('viewRoot'));
+    },
     setFvgTf: async tf => {
       ui.market.fvgTf = tf;
       try { localStorage.setItem('tk_fvg_tf', tf); } catch (e) {}
