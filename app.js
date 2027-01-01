@@ -144,7 +144,7 @@
     charts: {},
     holYear: new Date().getFullYear(),
     holFetching: false,
-    kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false },
+    kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
 
@@ -582,7 +582,8 @@
     kotakClearConfig() { return this.call('kotakClearConfig', null, {}, 15000); },
     kotakConnect(totp) { return this.call('kotakConnect', null, { totp }, 25000); },
     kotakDisconnect() { return this.call('kotakDisconnect', null, {}, 15000); },
-    kotakFetchTrades() { return this.call('kotakFetchTrades', null, null, 30000); }
+    kotakFetchTrades() { return this.call('kotakFetchTrades', null, null, 30000); },
+    kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); }
   };
 
   // FIX #1: Split state into chunked keys to eliminate Google Sheets' 50,000-char cell limit!
@@ -1976,6 +1977,7 @@
 
       ${state.isDemo ? `<div class="breaker warn" style="justify-content:space-between;flex-wrap:wrap"><div style="display:flex;align-items:center;gap:12px"><i class="fas fa-flask txt-amber"></i><div><b>Viewing Demo Data</b><span>These sample trades are only for previewing charts. Click Start Clean to wipe them (and sync cleanly to Google Sheets).</span></div></div><button type="button" class="btn prim sm" onclick="TK.clearAllData()"><i class="fas fa-broom"></i> Start Clean</button></div>` : ''}
 
+      ${renderLivePositionsCard(today, todayPnl)}
       ${daySignals.length ? `<div class="sig-wrap"><div class="sig-head"><i class="fas fa-tower-broadcast"></i> Today’s Signals &amp; Risk Alerts <span class="tag">${daySignals.filter(x => x.level === 'stop' || x.level === 'warn').length ? daySignals.filter(x => x.level === 'stop' || x.level === 'warn').length + ' active' : 'Guard active'}</span></div>${renderSignalList(daySignals)}</div>` : ''}
 
       <section class="hero-banner ${todayPnl > 0 ? 'is-win' : todayPnl < 0 ? 'is-loss' : 'is-flat'}">
@@ -3441,6 +3443,7 @@
         ui.kotak.loggedInAt = res.loggedInAt || null;
         if (reopen) renderKotakModal();
         else if (ui.view === 'home') nav('home');
+        if (res.connected) refreshKotakPositions(true);
         return true;
       }
     } catch (e) {}
@@ -3483,7 +3486,7 @@
     } else {
       bodyHtml = `<div class="card" style="background:var(--t-win);border-color:rgba(var(--win-rgb),.4);padding:13px;margin-bottom:12px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <div><b class="txt-win"><i class="fas fa-circle-check"></i> Kotak Neo Connected (Read-Only)</b><div class="txt-dim" style="font-size:.71rem">UCC: ${esc(k.maskedUcc)}${k.loggedInAt ? ' · Session since ' + new Date(k.loggedInAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}${k.lastSyncAt ? ' · Last sync ' + new Date(k.lastSyncAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}</div></div>
+            <div><b class="txt-win"><i class="fas fa-circle-check"></i> Kotak Neo Connected (Read-Only)</b><div class="txt-dim" style="font-size:.71rem">UCC: ${esc(k.maskedUcc)}${k.loggedInAt ? ' · Session since ' + new Date(k.loggedInAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}${k.positions && k.positions.length ? ' · ' + k.positions.length + ' open live' : ''}${k.lastSyncAt ? ' · Last sync ' + new Date(k.lastSyncAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}</div></div>
             <button type="button" class="btn sm loss-btn" onclick="TK.disconnectKotak()">Disconnect</button>
           </div>
         </div>
@@ -3506,12 +3509,79 @@
     if (isCloudConfigured() && TK_API.token) await refreshKotakStatus(true);
   }
 
+  async function refreshKotakPositions(silent) {
+    if (!isCloudConfigured() || !TK_API.token || !ui.kotak.connected) return false;
+    try {
+      const res = await TK_API.kotakFetchPositions();
+      if (!res || !res.success) {
+        if (res && res.sessionExpired) { ui.kotak.connected = false; ui.kotak.positions = []; }
+        if (!silent && res && res.error) toast(res.error, 'loss');
+        return false;
+      }
+      ui.kotak.positions = Array.isArray(res.positions) ? res.positions : [];
+      ui.kotak.posAt = res.fetchedAt || new Date().toISOString();
+      if (ui.view === 'home') nav('home');
+      return true;
+    } catch (e) {
+      if (!silent) toast('Live positions check failed (deploy app-script.gs v5).', 'loss');
+      return false;
+    }
+  }
+
+  function renderLivePositionsCard(today, todayPnl) {
+    const pos = ui.kotak.positions || [];
+    if (!ui.kotak.connected && !pos.length) return '';
+    const lot = Math.max(1, Number((state.settings && state.settings.defaultLotSize) || 75));
+    const sa = detectLossSizeAsymmetry(state.trades);
+    const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
+    const totalUnr = pos.some(p => p.unrealized != null)
+      ? round2(pos.reduce((s, p) => s + (p.unrealized != null ? p.unrealized : 0), 0))
+      : null;
+    const plan = state.prePlans && state.prePlans[today];
+    return `<div class="live-pos-card">
+      <div class="pm-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="live-dot"></span>
+          <b style="font-size:.88rem">Live Open Positions</b>
+          <span class="tag ${pos.length ? 'amber' : 'win'}">${pos.length} open</span>
+          ${totalUnr != null ? `<span class="tag ${totalUnr >= 0 ? 'win' : 'loss'}">Open MTM: ${fmtINR(totalUnr, true)}</span>` : ''}
+          ${ui.kotak.posAt ? `<span class="txt-dim" style="font-size:.68rem">Updated ${new Date(ui.kotak.posAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>` : ''}
+        </div>
+        <button type="button" class="btn sm" onclick="TK.refreshLiveNow()" ${ui.kotak.syncing ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.kotak.syncing ? 'fa-spin' : ''}"></i> Refresh Live</button>
+      </div>
+      ${pos.length ? pos.map(p => {
+        const opt = detectOptType(p.symbol, '');
+        const lots = round2(p.qty / lot);
+        const pv = plan ? validateTradeAgainstPlan({ date: today, optType: opt, side: p.side, setup: 'Live' }, plan) : null;
+        const heavy = sa.avgQtyWin > 0 && p.qty >= sa.avgQtyWin * 1.35;
+        const breach = p.unrealized != null && (todayPnl + p.unrealized) <= -maxLoss;
+        return `<div class="lp-row ${breach ? 'bad' : ''}">
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="tag ${p.side === 'SELL' ? 'loss' : 'win'}" style="font-size:.58rem">${p.side === 'SELL' ? 'SHORT' : 'LONG'}</span>
+              <b>${esc(p.symbol)}</b>
+              ${p.product ? `<span class="tag" style="font-size:.56rem">${esc(p.product)}</span>` : ''}
+              ${pv && pv.status === 'against' ? `<span class="tag loss" style="font-size:.58rem" title="${esc(pv.reason)}">Vs Plan ✗</span>` : ''}
+              ${heavy ? `<span class="tag amber" style="font-size:.58rem" title="Open size is ≥1.35× your typical winning trade size">Heavy ${lots} lots</span>` : ''}
+              ${breach ? `<span class="tag loss" style="font-size:.58rem">Max-Loss Breach!</span>` : ''}
+            </div>
+            <div class="txt-dim" style="font-size:.72rem;margin-top:2px">Qty: <b>${p.qty}</b> (${lots} lot${lots === 1 ? '' : 's'}) · Avg Entry: <b>₹${p.avgEntry}</b>${p.ltp != null ? ` · LTP: <b>₹${p.ltp}</b>` : ' · LTP n/a (check Neo)'}</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0">
+            ${p.unrealized != null ? `<b class="tabular ${p.unrealized >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.02rem">${fmtINR(p.unrealized, true)}</b><div class="txt-dim" style="font-size:.64rem">Unrealized</div>` : `<span class="tag amber">OPEN</span>`}
+          </div>
+        </div>`;
+      }).join('') : `<div class="txt-dim" style="font-size:.75rem">Flat — no open positions right now in Kotak Neo. Closed trades appear automatically after sync.</div>`}
+    </div>`;
+  }
+
   async function syncKotakTrades(silent) {
     if (!isCloudConfigured() || !TK_API.token) return false;
     if (ui.kotak.syncing) return false;
     ui.kotak.syncing = true;
     if (!silent) renderKotakModal();
     try {
+      refreshKotakPositions(true);
       const res = await TK_API.kotakFetchTrades();
       if (!res || !res.success) {
         if (res && res.sessionExpired) {
@@ -3778,7 +3848,7 @@
     },
     disconnectKotak: async () => {
       try { await TK_API.kotakDisconnect(); } catch (e) {}
-      ui.kotak.connected = false; state.settings.kotakAutoPoll = false; saveState();
+      ui.kotak.connected = false; ui.kotak.positions = []; state.settings.kotakAutoPoll = false; saveState();
       toast('Kotak Neo session disconnected.', 'xp');
       renderKotakModal();
       if (ui.view === 'home') nav('home');
@@ -3789,6 +3859,7 @@
       toast(k === 'kotakAutoPoll' ? (val ? 'Live 2-min market-hours auto-sync ON' : 'Auto-sync OFF') : (val ? 'F&O charge estimate ON' : 'F&O charge estimate OFF'), 'xp');
     },
     syncKotakTrades,
+    refreshLiveNow: async () => { await refreshKotakPositions(false); await syncKotakTrades(true); },
     openHolidaysModal,
     fetchNseHolidays,
     loadBuiltinHolidays: () => {

@@ -621,3 +621,9 @@ table.tbl tbody tr:hover{background:var(--chip)}
 .pat-tile small{display:block;font-size:.66rem;color:var(--dim)}
 @media (max-width:1100px){.pat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:560px){.pat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Live Open Positions (Kotak Neo) */
+.live-pos-card{background:var(--surface);border:1px solid rgba(var(--win-rgb),.38);border-radius:16px;padding:12px 14px;margin-bottom:16px;display:flex;flex-direction:column;gap:8px}
+.live-dot{width:9px;height:9px;border-radius:50%;background:var(--win);box-shadow:0 0 0 4px rgba(var(--win-rgb),.22);display:inline-block}
+.lp-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;background:var(--chip);border:1px solid var(--line)}
+.lp-row.bad{background:rgba(var(--loss-rgb),.1);border-color:rgba(var(--loss-rgb),.48)}
