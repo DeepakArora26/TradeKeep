@@ -150,7 +150,7 @@
     charts: {},
     holYear: new Date().getFullYear(),
     holFetching: false,
-    market: { loading: false, data: null, err: '', underlying: 'NIFTY', tab: (function(){ try { return localStorage.getItem('tk_mp_tab') || 'desk'; } catch (e) { return 'desk'; } })(), auto15m: (function(){ try { return localStorage.getItem('tk_market_auto15m') === '1'; } catch (e) { return false; } })(), lastAutoSlot: '' },
+    market: { loading: false, data: null, err: '', underlying: 'NIFTY', fvgTf: (function(){ try { return localStorage.getItem('tk_fvg_tf') || '15min'; } catch (e) { return '15min'; } })(), fvgLoading: false, tab: (function(){ try { return localStorage.getItem('tk_mp_tab') || 'desk'; } catch (e) { return 'desk'; } })(), auto15m: (function(){ try { return localStorage.getItem('tk_market_auto15m') === '1'; } catch (e) { return false; } })(), lastAutoSlot: '' },
     movers: { loading: false, data: null, err: '', index: 'NIFTY', tab: (function(){ try { return localStorage.getItem('tk_mv_tab') || 'pd'; } catch (e) { return 'pd'; } })(), mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, pdSortCol: 'pts', pdSortDir: 'desc', calcSym: '', calcPct: 1.5, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
     kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null, archDates: [], archDate: '', archLoading: false },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
@@ -615,7 +615,8 @@
     kotakArchivedDates() { return this.call('kotakArchivedDates', null, null, 15000); },
     kotakFetchDateTrades(date) { return this.call('kotakFetchDateTrades', { date }, null, 25000); },
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
-    kotakMarketPulse(underlying) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY' }, null, 30000); },
+    kotakMarketPulse(underlying, interval) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY', interval: interval || '15min' }, null, 30000); },
+    kotakFvgCandles(underlying, interval) { return this.call('kotakFvgCandles', { underlying: underlying || 'NIFTY', interval: interval || '15min' }, null, 20000); },
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
     kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 25000); },
     kotakRefreshMaster() { return this.call('kotakRefreshMaster', null, {}, 25000); },
@@ -2519,6 +2520,12 @@
       const v = spot.ltp > tech.orbHigh ? 'CE' : spot.ltp < tech.orbLow ? 'PE' : 'WAIT';
       add('Opening Range (ORB)', `${tech.orbLow} – ${tech.orbHigh}`, v, v === 'CE' ? 'Breakout above ORB High' : v === 'PE' ? 'Breakdown below ORB Low' : 'Inside range (chop!)');
     }
+    if (tech && tech.fvgs && (tech.fvgs.activeHit || (tech.fvgs.bull && tech.fvgs.bull.length) || (tech.fvgs.bear && tech.fvgs.bear.length))) {
+      const f = tech.fvgs;
+      const val = f.activeHit ? `${f.activeHit.type} RETEST` : `${(f.bull || []).length}↑ / ${(f.bear || []).length}↓ Open`;
+      const note = f.activeHit ? f.activeHit.note : (f.bull && f.bull[0] ? `Nearest Bull ${f.bull[0].low}–${f.bull[0].high}` : f.bear && f.bear[0] ? `Nearest Bear ${f.bear[0].low}–${f.bear[0].high}` : 'Tracking imbalances');
+      add('FVG Zones (15m)', val, f.bias || 'WAIT', note);
+    }
     if (oc) {
       add('PCR (OI)', oc.pcrOi.toFixed(2), oc.pcrOi >= 1.15 ? 'CE' : oc.pcrOi <= 0.85 ? 'PE' : 'WAIT', oc.pcrOi >= 1.15 ? 'Put writers dominating' : oc.pcrOi <= 0.85 ? 'Call writers dominating' : 'Balanced 0.85–1.15');
       if (d15 != null) {
@@ -2601,7 +2608,7 @@
     ui.market.loading = true; ui.market.err = '';
     if (!silent && ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot'));
     try {
-      const res = await TK_API.kotakMarketPulse(ui.market.underlying || 'NIFTY');
+      const res = await TK_API.kotakMarketPulse(ui.market.underlying || 'NIFTY', ui.market.fvgTf || '15min');
       if (!res || !res.success) {
         const msg = (res && res.error) || 'Could not fetch Market Pulse (deploy app-script.gs v6).';
         ui.market.err = msg;
@@ -3545,6 +3552,81 @@
     });
   }
 
+  function drawFvgCandleCanvas(mp) {
+    const cv = document.getElementById('fvgCandleCanvas');
+    const tech = mp && mp.technicals;
+    const candles = tech && Array.isArray(tech.recentCandles) ? tech.recentCandles : [];
+    const fvgs = (tech && tech.fvgs) || { bull: [], bear: [] };
+    if (!cv || !candles.length || typeof cv.getContext !== 'function') return;
+    const ctx = cv.getContext('2d');
+    if (!ctx || !ctx.fillRect) return;
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const W = Math.max(320, cv.clientWidth || 680);
+    const H = 250;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.scale && ctx.scale(dpr, dpr);
+    const isLight = document.body.classList.contains('light');
+    const padL = 10, padR = 56, padT = 18, padB = 24;
+    let minP = Infinity, maxP = -Infinity;
+    candles.forEach(c => { if (c.l < minP) minP = c.l; if (c.h > maxP) maxP = c.h; });
+    (fvgs.bull || []).concat(fvgs.bear || []).forEach(z => { if (z.low < minP && z.low > minP * 0.96) minP = z.low; if (z.high > maxP && z.high < maxP * 1.04) maxP = z.high; });
+    const span = Math.max(10, maxP - minP);
+    minP -= span * 0.06; maxP += span * 0.06;
+    const toY = p => padT + ((maxP - p) / (maxP - minP)) * (H - padT - padB);
+    const cw = (W - padL - padR) / candles.length;
+
+    ctx.clearRect(0, 0, W, H);
+    // Grid lines
+    ctx.strokeStyle = isLight ? 'rgba(0,0,0,.07)' : 'rgba(255,255,255,.07)';
+    ctx.fillStyle = isLight ? '#525e58' : '#8b9893';
+    ctx.font = '10px Inter, sans-serif';
+    for (let g = 0; g <= 4; g++) {
+      const p = minP + ((maxP - minP) * g / 4);
+      const y = toY(p);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.fillText(String(Math.round(p)), W - padR + 5, y + 3);
+    }
+    // Shaded FVG zones extending right
+    (fvgs.bull || []).forEach(z => {
+      const y1 = toY(z.high), y2 = toY(z.low);
+      ctx.fillStyle = z.status === 'OPEN' ? 'rgba(16,185,129,.22)' : 'rgba(16,185,129,.11)';
+      ctx.fillRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
+      ctx.strokeStyle = 'rgba(16,185,129,.55)';
+      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
+    });
+    (fvgs.bear || []).forEach(z => {
+      const y1 = toY(z.high), y2 = toY(z.low);
+      ctx.fillStyle = z.status === 'OPEN' ? 'rgba(239,68,68,.22)' : 'rgba(239,68,68,.11)';
+      ctx.fillRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
+      ctx.strokeStyle = 'rgba(239,68,68,.55)';
+      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
+    });
+    // Candlesticks
+    candles.forEach((c, i) => {
+      const x = padL + i * cw + cw * 0.5;
+      const bull = c.c >= c.o;
+      const col = bull ? '#22c55e' : '#ef4444';
+      ctx.strokeStyle = col; ctx.fillStyle = col;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(x, toY(c.h)); ctx.lineTo(x, toY(c.l)); ctx.stroke();
+      const top = toY(Math.max(c.o, c.c)), bot = toY(Math.min(c.o, c.c));
+      const bw = Math.max(3, cw * 0.62);
+      ctx.fillRect(x - bw / 2, top, bw, Math.max(1.5, bot - top));
+      if (i % Math.max(1, Math.floor(candles.length / 6)) === 0) {
+        ctx.fillStyle = isLight ? '#64748b' : '#7b879e';
+        ctx.fillText(c.ts || '', x - 12, H - 7);
+      }
+    });
+    // Live Spot line
+    const sp = mp.spot && mp.spot.ltp;
+    if (sp && sp >= minP && sp <= maxP) {
+      const sy = toY(sp);
+      ctx.strokeStyle = '#f59e0b'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(padL, sy); ctx.lineTo(W - padR, sy); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
   function renderMarketPulse(root) {
     destroyCharts();
     const today = localDay();
@@ -3746,6 +3828,36 @@
       </div>
 
       <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'charts' ? 'on' : ''}">
+      ${(function () {
+        const tech = mp && mp.technicals;
+        const fv = tech && tech.fvgs;
+        const tf = ui.market.fvgTf || (tech && tech.interval) || '15min';
+        const allZones = fv ? (fv.bull || []).concat(fv.bear || []) : [];
+        const tfOpts = [['5min', '5m'], ['10min', '10m'], ['15min', '15m'], ['30min', '30m'], ['60min', '1h'], ['D', '1D']];
+        return `<div class="card" style="margin-bottom:16px">
+          <div class="sec-h" style="margin-top:0">
+            <h2><i class="fas fa-chart-simple txt-amber"></i> ${esc(tf)} Candles &amp; Fair Value Gaps (FVG)</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <div class="chips">${tfOpts.map(o => `<button type="button" class="chip ${tf === o[0] ? 'active' : ''}" ${ui.market.fvgLoading ? 'disabled' : ''} onclick="TK.setFvgTf('${o[0]}')">${o[1]}</button>`).join('')}</div>
+              ${ui.market.fvgLoading ? `<span class="tag amber"><i class="fas fa-spinner fa-spin"></i> Loading</span>` : fv && fv.activeHit ? `<span class="tag ${fv.activeHit.type === 'BULL' ? 'win' : 'loss'}">${fv.activeHit.type} FVG RETEST</span>` : `<span class="tag">${fv ? allZones.length + ' open zone(s)' : 'Need v25 candles'}</span>`}
+            </div>
+          </div>
+          ${tech && tech.recentCandles && tech.recentCandles.length ? `
+            ${fv && fv.activeHit ? `<div class="sig-item ${fv.activeHit.type === 'BULL' ? 'ok' : 'stop'}" style="margin-bottom:10px"><i class="fas fa-crosshairs"></i><div><b>${fv.activeHit.type === 'BULL' ? 'Bullish FVG Retest — Watch CE Bounce!' : 'Bearish FVG Retest — Watch PE Rejection!'}</b><span>${esc(fv.activeHit.note)}</span></div></div>` : ''}
+            <canvas id="fvgCandleCanvas" style="width:100%;height:250px;display:block;border-radius:10px;background:var(--chip);margin-bottom:10px"></canvas>
+            ${allZones.length ? `<div class="tbl-wrap"><table class="tbl">
+              <thead><tr><th>Type</th><th style="text-align:right">Zone Range</th><th style="text-align:right">Gap Size</th><th>Status</th><th>Formed</th></tr></thead>
+              <tbody>${allZones.map(z => `<tr>
+                <td><span class="tag ${z.type === 'BULL' ? 'win' : 'loss'}" style="font-size:.58rem">${z.type === 'BULL' ? 'BULL FVG (CE)' : 'BEAR FVG (PE)'}</span></td>
+                <td style="text-align:right" class="tabular"><b>${z.low} – ${z.high}</b></td>
+                <td style="text-align:right" class="tabular">${z.size} pts</td>
+                <td><span class="tag ${z.status === 'OPEN' ? 'amber' : ''}" style="font-size:.56rem">${esc(z.status)}</span></td>
+                <td class="txt-dim tabular"><small>${esc((z.ts || '').slice(5, 16).replace('T', ' '))}</small></td>
+              </tr>`).join('')}</tbody>
+            </table></div>` : `<div class="txt-dim" style="font-size:.75rem">No unmitigated FVGs (min ${fv ? fv.minGap : 8} pts) on the current <b>${esc(tf)}</b> chart.</div>`}
+          ` : `<div class="empty" style="padding:20px"><p>Deploy <b>app-script.gs v25</b> and click a timeframe chip (<b>5m / 15m / 1h / 1D</b>) or <b>Fetch Live Pulse</b> to draw real candlesticks with shaded Bullish (green) &amp; Bearish (red) FVG zones.</p></div>`}
+        </div>`;
+      })()}
       ${oc && oc.chain && oc.chain.length ? `
         <div id="mpCharts" class="grid-2" style="margin-bottom:16px">
           <div class="card">
@@ -3869,6 +3981,7 @@
     if (_mTab === 'charts') {
       if (hist.length) drawPcrChart(hist);
       drawPulseTerminalCharts(mp, hist);
+      drawFvgCandleCanvas(mp);
     } else if (_mTab === 'log') {
       const _md = getMultiDayPcrData(ui.market.underlying);
       if (_md.prevDay && hist.length) drawPcrCompareChart(hist, _md.prevDay);
@@ -6967,6 +7080,22 @@
     fillPlanFromPulse,
     setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); syncRouteHash('market', u, true); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
     setMarketTab: t => { ui.market.tab = t; try { localStorage.setItem('tk_mp_tab', t); } catch (e) {} renderMarketPulse(document.getElementById('viewRoot')); },
+    setFvgTf: async tf => {
+      ui.market.fvgTf = tf;
+      try { localStorage.setItem('tk_fvg_tf', tf); } catch (e) {}
+      if (!isCloudConfigured() || !TK_API.token) { toast('Connect Cloud Sync first (app-script.gs v25).', 'loss'); return; }
+      ui.market.fvgLoading = true;
+      renderMarketPulse(document.getElementById('viewRoot'));
+      try {
+        const res = await TK_API.kotakFvgCandles(ui.market.underlying || 'NIFTY', tf);
+        if (!res || !res.success || !res.technicals) { toast((res && res.error) || `Could not load ${tf} candles (deploy app-script.gs v25).`, 'loss'); return; }
+        if (!ui.market.data) ui.market.data = loadMpCache(ui.market.underlying || 'NIFTY') || { success: true, underlying: ui.market.underlying || 'NIFTY', date: localDay(), slot: '—', spot: {}, history: [] };
+        ui.market.data.technicals = res.technicals;
+        saveMpCache(ui.market.underlying || 'NIFTY', ui.market.data);
+        toast(`Loaded ${tf} candles & FVGs!`, 'win');
+      } catch (e) { toast(e.message || 'Candle fetch error', 'loss'); }
+      finally { ui.market.fvgLoading = false; if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); }
+    },
     toggleMarketAuto: v => { ui.market.auto15m = !!v; try { localStorage.setItem('tk_market_auto15m', v ? '1' : '0'); } catch (e) {} toast(v ? 'Auto 15m ON (clock-aligned to :00/:15/:30/:45 IST, saved across refreshes!)' : 'Auto 15m OFF', 'xp'); if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); },
     fetchIndexMovers,
     setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; syncRouteHash('movers', idx, true); renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
