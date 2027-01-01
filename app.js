@@ -569,7 +569,7 @@
         resp = await fetch(url.toString(), opts);
       } catch (err) {
         if (err && err.name === 'AbortError') {
-          if (action === 'kotakIndexMovers') throw new Error('Index Movers timed out (NSE may be throttling Apps Script). Deploy app-script.gs v18 and use Fast (Kotak) mode for ~1s loads.');
+          if (action === 'kotakIndexMovers') throw new Error('Index Movers timed out. Deploy app-script.gs v19 and use Kotak 50 mode for fast direct broker quotes.');
           if (action === 'kotakMarketPulse') throw new Error('Market Pulse timed out — Kotak Neo took too long to respond. Try again.');
           if (action === 'kotakNewsCatalysts') throw new Error('News feed timed out — try again in a moment.');
           if (action === 'loginAndGetAll' || action === 'getAll') throw new Error('Request timed out — Apps Script may still be creating your Sheet/Drive folder. Try again.');
@@ -601,7 +601,8 @@
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
     kotakMarketPulse(underlying) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY' }, null, 30000); },
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
-    kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 18000); },
+    kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 25000); },
+    kotakRefreshMaster() { return this.call('kotakRefreshMaster', null, {}, 25000); },
     kotakNewsCatalysts(query) { return this.call('kotakNewsCatalysts', { query: query || 'NIFTY' }, null, 20000); }
   };
 
@@ -2706,7 +2707,7 @@
       const mode = ui.movers.mode || 'fast';
       const res = await TK_API.kotakIndexMovers(idx, mode);
       if (!res || !res.success) {
-        ui.movers.err = (res && res.error) || 'Could not fetch Index Movers (deploy app-script.gs v18).';
+        ui.movers.err = (res && res.error) || 'Could not fetch Index Movers (deploy app-script.gs v19).';
         if (!silent) toast(ui.movers.err, 'loss');
         return false;
       }
@@ -2821,9 +2822,9 @@
             <button type="button" class="chip ${idx === 'NIFTY' ? 'active' : ''}" onclick="TK.setMoversIndex('NIFTY')">NIFTY 50</button>
             <button type="button" class="chip ${idx === 'BANKNIFTY' ? 'active' : ''}" onclick="TK.setMoversIndex('BANKNIFTY')">BANKNIFTY</button>
           </div>
-          <div class="chips" title="Fast uses 1 Kotak Neo batch quote call (~1s). Full fetches all 50 stocks from NSE (slower, can be blocked).">
-            <button type="button" class="chip ${(ui.movers.mode || 'fast') === 'fast' ? 'active' : ''}" onclick="TK.setMoversMode('fast')"><i class="fas fa-bolt"></i> Fast</button>
-            <button type="button" class="chip ${ui.movers.mode === 'nse' ? 'active' : ''}" onclick="TK.setMoversMode('nse')">Full (NSE)</button>
+          <div class="chips" title="Kotak 50 loads all 50 NIFTY / 12 BANKNIFTY stocks directly from Kotak Neo API (2 fast batch calls). Sync NSE Wts optionally updates exact free-float weights.">
+            <button type="button" class="chip ${(ui.movers.mode || 'fast') === 'fast' ? 'active' : ''}" onclick="TK.setMoversMode('fast')"><i class="fas fa-bolt"></i> Kotak ${idx === 'BANKNIFTY' ? '12' : '50'}</button>
+            <button type="button" class="chip ${ui.movers.mode === 'nse' ? 'active' : ''}" onclick="TK.setMoversMode('nse')">Sync NSE Wts</button>
           </div>
           <label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" ${ui.movers.auto2m ? 'checked' : ''} onchange="TK.toggleMoversAuto(this.checked)"><span>Auto 2m</span></label>
           <button type="button" class="btn prim" onclick="TK.fetchIndexMovers(false)" ${ui.movers.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.movers.loading ? 'fa-spin' : ''}"></i> ${ui.movers.loading ? 'Fetching…' : 'Fetch Live Movers'}</button>
@@ -2831,7 +2832,7 @@
       </div>
 
       ${ui.movers.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Movers Error</b><span>${esc(ui.movers.err)}</span></div></div>` : ''}
-      ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load every stock's live weight, % move &amp; exact index point contribution.<br><span class="txt-dim" style="font-size:.73rem">Uses NSE live constituents (exact free-float weights) with Kotak Neo heavyweights fallback. Needs <b>app-script.gs v15</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
+      ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load all ${idx === 'BANKNIFTY' ? '12 BANKNIFTY' : '50 NIFTY 50'} stocks directly from <b>Kotak Neo API</b> — live price, volume pressure, buy/sell signal &amp; point contribution.<br><span class="txt-dim" style="font-size:.73rem">Auto-resolves all tokens from Kotak's <code>nse_cm</code> scrip master (cached 7 days). Needs <b>app-script.gs v19</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
         <div class="sig-item ${mv.verdict.cls === 'win' ? 'ok' : mv.verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
           <i class="fas ${mv.verdict.cls === 'win' ? 'fa-arrow-trend-up' : mv.verdict.cls === 'loss' ? 'fa-arrow-trend-down' : 'fa-scale-balanced'}"></i>
           <div><b>${esc(mv.verdict.label)}</b><span>${esc(mv.verdict.desc)} · Source: <b>${esc(mv.source)}</b>${mv.approxNote ? ' · ' + esc(mv.approxNote) : ''}</span></div>
