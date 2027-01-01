@@ -2488,6 +2488,7 @@
 
   /* ===================== BLOOMBERG TERMINAL: SECTORS, TREND LOG & TICKER STRIP ===================== */
   const MV_TREND_KEY = 'tk_mv_trend_v1';
+  const HW_HIST_KEY = 'tk_hw_hist_v1';
   const SECTOR_MAP = {
     HDFCBANK: 'Banks', ICICIBANK: 'Banks', SBIN: 'Banks', KOTAKBANK: 'Banks', AXISBANK: 'Banks',
     INDUSINDBK: 'Banks', FEDERALBNK: 'Banks', BANKBARODA: 'Banks', PNB: 'Banks', AUBANK: 'Banks', IDFCFIRSTB: 'Banks', BANDHANBNK: 'Banks',
@@ -2565,6 +2566,131 @@
       localStorage.setItem(MV_TREND_KEY, JSON.stringify(store));
     } catch (e) {}
   }
+
+  /* ===================== TOP 10 HEAVYWEIGHT FLIP & REVERSAL RADAR ===================== */
+  function loadHwHist(idx) {
+    try {
+      const store = JSON.parse(localStorage.getItem(HW_HIST_KEY) || '{}');
+      return Array.isArray(store[(idx || 'NIFTY') + '_' + localDay()]) ? store[(idx || 'NIFTY') + '_' + localDay()] : [];
+    } catch (e) { return []; }
+  }
+  function recordHwSnapshot(idx, mv) {
+    if (!mv || !Array.isArray(mv.stocks) || !mv.stocks.length) return [];
+    try {
+      const store = JSON.parse(localStorage.getItem(HW_HIST_KEY) || '{}');
+      const today = localDay();
+      const k = (idx || 'NIFTY') + '_' + today;
+      const arr = Array.isArray(store[k]) ? store[k] : [];
+      const nowMs = Date.now();
+      const tLbl = new Date(nowMs).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const top10 = mv.stocks.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0)).slice(0, 10);
+      const map = {};
+      top10.forEach(s => {
+        map[s.symbol] = {
+          p: round2(s.pChange || 0),
+          pts: round2(s.pts || 0),
+          bp: s.buyPct != null ? s.buyPct : 50,
+          sig: s.volSignal || 'FLAT',
+          ltp: round2(s.ltp || 0)
+        };
+      });
+      const last = arr[arr.length - 1];
+      const snap = { at: nowMs, t: tLbl, map };
+      if (!last || (nowMs - (last.at || 0)) >= 45000) arr.push(snap);
+      else arr[arr.length - 1] = snap;
+      store[k] = arr.slice(-30);
+      const cut = new Date(nowMs - 3 * 86400000).toISOString().slice(0, 10);
+      Object.keys(store).forEach(sk => { const dPart = sk.slice(-10); if (/^\d{4}-\d{2}-\d{2}$/.test(dPart) && dPart < cut) delete store[sk]; });
+      localStorage.setItem(HW_HIST_KEY, JSON.stringify(store));
+      return store[k];
+    } catch (e) { return []; }
+  }
+  function detectHeavyweightFlips(idx, mv) {
+    if (!mv || !Array.isArray(mv.stocks) || !mv.stocks.length) return null;
+    const hist = loadHwHist(idx);
+    const top10 = mv.stocks.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0)).slice(0, 10);
+    // Baseline: prefer snapshot ~3-30 min ago (so small ticks don't spam), else previous snapshot
+    let base = null;
+    if (hist.length >= 2) {
+      const latestAt = hist[hist.length - 1].at || Date.now();
+      for (let i = hist.length - 2; i >= 0; i--) {
+        if ((latestAt - (hist[i].at || 0)) >= 120000) { base = hist[i]; break; }
+      }
+      if (!base) base = hist[hist.length - 2];
+    }
+    const bullVol = s => s === 'BUY VOL' || s === 'ABSORB';
+    const bearVol = s => s === 'SELL VOL' || s === 'REJECT';
+    let bullFlips = 0, bearFlips = 0, turningBull = 0, turningBear = 0, swingPts = 0;
+    const rows = top10.map(s => {
+      const pv = base && base.map ? base.map[s.symbol] : null;
+      const curP = round2(s.pChange || 0);
+      const curPts = round2(s.pts || 0);
+      const curBp = s.buyPct != null ? s.buyPct : 50;
+      const curSig = s.volSignal || 'FLAT';
+      let dPct = null, dPts = null, dBp = null;
+      let status = 'WAIT', label = 'Baseline', cls = '';
+      if (pv) {
+        dPct = round2(curP - pv.p);
+        dPts = round2(curPts - pv.pts);
+        dBp = curBp - pv.bp;
+        swingPts += dPts;
+        const wasRed = pv.p < -0.05 || bearVol(pv.sig);
+        const wasGreen = pv.p > 0.05 || bullVol(pv.sig);
+        const isGreen = curP > 0.05;
+        const isRed = curP < -0.05;
+        if ((pv.p < -0.05 && isGreen) || (bearVol(pv.sig) && bullVol(curSig))) {
+          status = 'FLIP_BULL'; label = 'BEAR → BULL'; cls = 'win'; bullFlips++;
+        } else if ((pv.p > 0.05 && isRed) || (bullVol(pv.sig) && bearVol(curSig))) {
+          status = 'FLIP_BEAR'; label = 'BULL → BEAR'; cls = 'loss'; bearFlips++;
+        } else if (dPct >= 0.25 || dPts >= 4 || (dBp >= 20 && dPct >= 0.05)) {
+          status = 'TURN_BULL'; label = 'Turning Bull ↑'; cls = 'win'; turningBull++;
+        } else if (dPct <= -0.25 || dPts <= -4 || (dBp <= -20 && dPct <= -0.05)) {
+          status = 'TURN_BEAR'; label = 'Turning Bear ↓'; cls = 'loss'; turningBear++;
+        } else if (isGreen && !bearVol(curSig)) {
+          status = 'STEADY_BULL'; label = 'Steady Bull'; cls = '';
+        } else if (isRed && !bullVol(curSig)) {
+          status = 'STEADY_BEAR'; label = 'Steady Bear'; cls = '';
+        } else if (wasRed && curBp >= 60) {
+          status = 'TURN_BULL'; label = 'Absorbing ↑'; cls = 'win'; turningBull++;
+        } else if (wasGreen && curBp <= 40) {
+          status = 'TURN_BEAR'; label = 'Fading ↓'; cls = 'loss'; turningBear++;
+        } else {
+          status = 'FLAT'; label = 'Flat'; cls = '';
+        }
+      } else {
+        if (curSig === 'ABSORB') { status = 'TURN_BULL'; label = 'Absorbing ↑'; cls = 'win'; turningBull++; }
+        else if (curSig === 'REJECT') { status = 'TURN_BEAR'; label = 'Fading ↓'; cls = 'loss'; turningBear++; }
+        else if (curP > 0.05) { status = 'STEADY_BULL'; label = 'Bullish'; cls = ''; }
+        else if (curP < -0.05) { status = 'STEADY_BEAR'; label = 'Bearish'; cls = ''; }
+        else { status = 'FLAT'; label = 'Flat'; cls = ''; }
+      }
+      return {
+        symbol: s.symbol, weight: s.weight || 0, ltp: s.ltp || 0,
+        prevP: pv ? pv.p : null, curP, dPct,
+        prevPts: pv ? pv.pts : null, curPts, dPts,
+        prevBp: pv ? pv.bp : null, curBp, dBp,
+        curSig, status, label, cls
+      };
+    });
+    swingPts = round2(swingPts);
+    let summary = 'Tracking Top 10 heavyweights — fetch again in 2+ min (or enable Auto 2m) to detect BEAR↔BULL flips.';
+    let bias = 'FLAT', biasCls = 'amber';
+    if (base) {
+      if ((bullFlips > bearFlips && swingPts >= -2) || (bullFlips + turningBull >= 2 && swingPts >= 6)) {
+        bias = 'CE'; biasCls = 'win';
+        summary = `${bullFlips} Bear→Bull flip(s) & ${turningBull} turning up (${swingPts >= 0 ? '+' : ''}${swingPts.toFixed(1)} NIFTY pts swing since ${base.t}) — upside push building!`;
+      } else if ((bearFlips > bullFlips && swingPts <= 2) || (bearFlips + turningBear >= 2 && swingPts <= -6)) {
+        bias = 'PE'; biasCls = 'loss';
+        summary = `${bearFlips} Bull→Bear flip(s) & ${turningBear} turning down (${swingPts >= 0 ? '+' : ''}${swingPts.toFixed(1)} NIFTY pts swing since ${base.t}) — downside drag building!`;
+      } else if (bullFlips > 0 && bearFlips > 0) {
+        bias = 'CHOP'; biasCls = 'amber';
+        summary = `Heavyweight tug-of-war: ${bullFlips} Bear→Bull vs ${bearFlips} Bull→Bear since ${base.t} (Δ ${swingPts >= 0 ? '+' : ''}${swingPts.toFixed(1)} pts). Wait for winner!`;
+      } else {
+        summary = `No major Top 10 flips since ${base.t} (Δ ${swingPts >= 0 ? '+' : ''}${swingPts.toFixed(1)} pts).`;
+      }
+    }
+    return { baseTime: base ? base.t : null, hasBaseline: !!base, samples: hist.length, bullFlips, bearFlips, turningBull, turningBear, swingPts, bias, biasCls, summary, rows };
+  }
   function renderTermStrip(underlying) {
     const u = underlying === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY';
     const mp = loadMpCache(u);
@@ -2615,6 +2741,16 @@
     if (vf && vf.signal === 'ABSORPTION' && cf.bias === 'PE') conf -= 22;
     // Check sector agreement (Banks + IT + Energy)
     let secNote = '';
+    const hwFlips = mv ? detectHeavyweightFlips(mp.underlying || 'NIFTY', mv) : null;
+    if (hwFlips && hwFlips.hasBaseline) {
+      if (hwFlips.bias === 'CE') {
+        if (cf.bias === 'CE') conf += 8;
+        secNote = (secNote ? secNote + ' · ' : '') + `Top10 flipping UP (${hwFlips.bullFlips} flip, ${hwFlips.swingPts >= 0 ? '+' : ''}${hwFlips.swingPts.toFixed(0)}p)`;
+      } else if (hwFlips.bias === 'PE') {
+        if (cf.bias === 'PE') conf += 8;
+        secNote = (secNote ? secNote + ' · ' : '') + `Top10 flipping DOWN (${hwFlips.bearFlips} flip, ${hwFlips.swingPts >= 0 ? '+' : ''}${hwFlips.swingPts.toFixed(0)}p)`;
+      }
+    }
     if (sec && sec.list.length >= 2) {
       const posSec = sec.list.filter(x => x.pts > 3).length;
       const negSec = sec.list.filter(x => x.pts < -3).length;
@@ -3263,7 +3399,15 @@
       ui.movers.data = res;
       saveMvCache(idx, res);
       recordMvTrend(idx, res);
-      if (!silent) toast(`${idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50'} movers updated!`, 'win');
+      recordHwSnapshot(idx, res);
+      if (!silent) {
+        const fl = detectHeavyweightFlips(idx, res);
+        const fB = fl ? fl.rows.filter(r => r.status === 'FLIP_BULL').map(r => r.symbol) : [];
+        const fR = fl ? fl.rows.filter(r => r.status === 'FLIP_BEAR').map(r => r.symbol) : [];
+        if (fB.length) toast(`Flip Alert ↑: ${fB.join(', ')} turned BEAR → BULL!`, 'win');
+        else if (fR.length) toast(`Flip Alert ↓: ${fR.join(', ')} turned BULL → BEAR!`, 'loss');
+        else toast(`${idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50'} movers updated!`, 'win');
+      }
       return true;
     } catch (e) {
       ui.movers.err = e.message || 'Index Movers fetch failed';
@@ -3343,6 +3487,7 @@
     const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
     const sec = mv && Array.isArray(mv.stocks) ? computeSectorBreakdown(mv.stocks) : null;
     const trend = loadMvTrend(idx);
+    const hwFlips = mv ? detectHeavyweightFlips(idx, mv) : null;
 
     let rows = (mv && Array.isArray(mv.stocks)) ? mv.stocks.slice() : [];
     const q = (ui.movers.q || '').trim().toLowerCase();
@@ -3431,6 +3576,29 @@
 
         <div class="sec-h" style="margin-top:4px"><h2>Top 5 Heavyweights <span class="sub">Watch these first before buying CE/PE</span></h2></div>
         <div class="mv-hw-grid">${mv.heavyweights.map(h => `<div class="mv-hw ${h.pts >= 0 ? 'up' : 'dn'}" style="cursor:pointer" title="Click for live ${esc(h.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(h.symbol)}')"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(h.symbol)}</b><span class="tag" style="font-size:.58rem">${h.weight.toFixed(1)}% wt</span></div><div class="tabular ${h.pts >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.18rem;font-weight:800;margin:4px 0">${h.pts >= 0 ? '+' : ''}${h.pts.toFixed(1)} pts</div><div class="txt-dim tabular" style="font-size:.71rem">₹${h.ltp.toLocaleString('en-IN')} · <b class="${h.pChange >= 0 ? 'txt-win' : 'txt-loss'}">${h.pChange >= 0 ? '+' : ''}${h.pChange.toFixed(2)}%</b></div></div>`).join('')}</div>
+
+        ${hwFlips ? `<div class="card flip-card ${hwFlips.biasCls}" style="margin-bottom:16px">
+          <div class="sec-h" style="margin-top:0;margin-bottom:8px">
+            <h2><i class="fas fa-right-left ${hwFlips.biasCls === 'win' ? 'txt-win' : hwFlips.biasCls === 'loss' ? 'txt-loss' : 'txt-amber'}"></i> Top 10 Heavyweight Flip Radar <span class="sub">Early Bear→Bull &amp; Bull→Bear reversals</span></h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${hwFlips.hasBaseline ? `<span class="tag ${hwFlips.biasCls}">Δ ${hwFlips.swingPts >= 0 ? '+' : ''}${hwFlips.swingPts.toFixed(1)} pts vs ${esc(hwFlips.baseTime)}</span>` : `<span class="tag">${hwFlips.samples} snap</span>`}
+              ${hwFlips.bullFlips ? `<span class="tag win">${hwFlips.bullFlips} Bear→Bull</span>` : ''}
+              ${hwFlips.bearFlips ? `<span class="tag loss">${hwFlips.bearFlips} Bull→Bear</span>` : ''}
+            </div>
+          </div>
+          <p style="font-size:.78rem;margin:0 0 10px;line-height:1.4">${esc(hwFlips.summary)}</p>
+          <div class="tbl-wrap"><table class="tbl">
+            <thead><tr><th>Heavyweight</th><th style="text-align:right">Wt %</th><th style="text-align:right">Prev → Now %</th><th style="text-align:right">Δ Pts</th><th style="text-align:right">Buy Vol %</th><th>Shift Status</th></tr></thead>
+            <tbody>${hwFlips.rows.map(r => `<tr class="${r.status === 'FLIP_BULL' ? 'flip-row-bull' : r.status === 'FLIP_BEAR' ? 'flip-row-bear' : ''}">
+              <td><button type="button" class="sec-link" style="font-weight:700;color:var(--text)" onclick="TK.openStockNewsModal('${esc(r.symbol)}')">${esc(r.symbol)} <i class="fas fa-newspaper txt-amber" style="font-size:.62rem;opacity:.7"></i></button></td>
+              <td style="text-align:right" class="tabular txt-dim">${r.weight.toFixed(1)}%</td>
+              <td style="text-align:right" class="tabular">${r.prevP != null ? `<span class="txt-dim">${r.prevP >= 0 ? '+' : ''}${r.prevP.toFixed(2)}%</span> → ` : ''}<b class="${r.curP >= 0 ? 'txt-win' : 'txt-loss'}">${r.curP >= 0 ? '+' : ''}${r.curP.toFixed(2)}%</b>${r.dPct != null ? ` <small class="${r.dPct >= 0 ? 'txt-win' : 'txt-loss'}">(${r.dPct >= 0 ? '+' : ''}${r.dPct.toFixed(2)})</small>` : ''}</td>
+              <td style="text-align:right;font-weight:700" class="tabular ${r.dPts == null ? 'txt-dim' : r.dPts > 0 ? 'txt-win' : r.dPts < 0 ? 'txt-loss' : ''}">${r.dPts != null ? (r.dPts >= 0 ? '+' : '') + r.dPts.toFixed(1) : (r.curPts >= 0 ? '+' : '') + r.curPts.toFixed(1)}</td>
+              <td style="text-align:right" class="tabular">${r.prevBp != null ? `<span class="txt-dim">${r.prevBp}%</span> → ` : ''}<b class="${r.curBp >= 58 ? 'txt-win' : r.curBp <= 42 ? 'txt-loss' : ''}">${r.curBp}%</b></td>
+              <td><span class="tag ${r.cls}" style="font-size:.58rem">${esc(r.label)}</span></td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </div>` : ''}
 
         <div class="grid-2" style="margin-bottom:16px">
           <div class="card">

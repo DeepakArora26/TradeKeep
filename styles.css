@@ -741,3 +741,9 @@ tr.atm-row td{background:rgba(var(--amber-rgb),.1)!important}
 .chart-box.md{height:270px;position:relative}
 @media (max-width:1050px){.at-exec{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:600px){.at-exec{grid-template-columns:repeat(2,minmax(0,1fr))}.at-conf{text-align:left;width:100%}.chart-box.md{height:230px}}
+
+/* Heavyweight Flip Radar */
+.flip-card.win{border-color:rgba(var(--win-rgb),.45)}
+.flip-card.loss{border-color:rgba(var(--loss-rgb),.45)}
+tr.flip-row-bull td{background:rgba(var(--win-rgb),.09)!important}
+tr.flip-row-bear td{background:rgba(var(--loss-rgb),.09)!important}
