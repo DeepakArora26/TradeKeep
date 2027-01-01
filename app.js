@@ -150,9 +150,9 @@
     charts: {},
     holYear: new Date().getFullYear(),
     holFetching: false,
-    market: { loading: false, data: null, err: '', underlying: 'NIFTY', auto15m: (function(){ try { return localStorage.getItem('tk_market_auto15m') === '1'; } catch (e) { return false; } })(), lastAutoSlot: '' },
-    movers: { loading: false, data: null, err: '', index: 'NIFTY', mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, pdSortCol: 'pts', pdSortDir: 'desc', calcSym: '', calcPct: 1.5, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
-    kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null },
+    market: { loading: false, data: null, err: '', underlying: 'NIFTY', tab: (function(){ try { return localStorage.getItem('tk_mp_tab') || 'desk'; } catch (e) { return 'desk'; } })(), auto15m: (function(){ try { return localStorage.getItem('tk_market_auto15m') === '1'; } catch (e) { return false; } })(), lastAutoSlot: '' },
+    movers: { loading: false, data: null, err: '', index: 'NIFTY', tab: (function(){ try { return localStorage.getItem('tk_mv_tab') || 'pd'; } catch (e) { return 'pd'; } })(), mode: 'fast', filter: 'all', sort: 'pts', q: '', auto2m: false, pdSortCol: 'pts', pdSortDir: 'desc', calcSym: '', calcPct: 1.5, newsQuery: 'NIFTY', newsFilter: 'all', newsData: null, newsLoading: false, newsErr: '' },
+    kotak: { configured: false, connected: false, maskedMobile: '', maskedUcc: '', loggedInAt: null, syncing: false, lastSyncAt: null, lastMsg: '', editSetup: false, positions: [], posAt: null, archDates: [], archDate: '', archLoading: false },
     sim: { capital: 200000, riskPct: 1.5, winRate: 56, rr: 1.8, tradesPerDay: 2, holidays: Object.keys(NSE_FALLBACK_HOLIDAYS).filter(d => d.startsWith(String(new Date().getFullYear()))).length || 15 }
   };
 
@@ -598,6 +598,8 @@
     kotakConnect(totp) { return this.call('kotakConnect', null, { totp }, 25000); },
     kotakDisconnect() { return this.call('kotakDisconnect', null, {}, 15000); },
     kotakFetchTrades() { return this.call('kotakFetchTrades', null, null, 30000); },
+    kotakArchivedDates() { return this.call('kotakArchivedDates', null, null, 15000); },
+    kotakFetchDateTrades(date) { return this.call('kotakFetchDateTrades', { date }, null, 25000); },
     kotakFetchPositions() { return this.call('kotakFetchPositions', null, null, 20000); },
     kotakMarketPulse(underlying) { return this.call('kotakMarketPulse', { underlying: underlying || 'NIFTY' }, null, 30000); },
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
@@ -607,17 +609,52 @@
     kotakNewsCatalysts(query) { return this.call('kotakNewsCatalysts', { query: query || 'NIFTY' }, null, 20000); }
   };
 
-  // FIX #1: Split state into chunked keys to eliminate Google Sheets' 50,000-char cell limit!
+  // FIX #1 + v46: Split state by month AND auto-shard any key > 38k chars so Google Sheets' 50,000-char cell limit can NEVER break sync!
+  const SHEET_SHARD_LEN = 38000;
+  function putSharded(entries, shards, baseKey, strVal) {
+    if (strVal.length <= SHEET_SHARD_LEN) {
+      entries[baseKey] = strVal;
+      return;
+    }
+    const parts = Math.ceil(strVal.length / SHEET_SHARD_LEN);
+    for (let i = 0; i < parts; i++) {
+      entries[baseKey + '__p' + i] = strVal.slice(i * SHEET_SHARD_LEN, (i + 1) * SHEET_SHARD_LEN);
+    }
+    shards[baseKey] = parts;
+  }
+  function getSharded(data, shards, baseKey) {
+    const cnt = shards && Number(shards[baseKey]);
+    if (cnt && cnt > 0) {
+      let out = '';
+      for (let i = 0; i < cnt; i++) out += String(data[baseKey + '__p' + i] || '');
+      return out;
+    }
+    return data[baseKey] != null ? (typeof data[baseKey] === 'string' ? data[baseKey] : JSON.stringify(data[baseKey])) : '';
+  }
+
   function serializeChunkedEntries(st) {
     const entries = {};
+    const shards = {};
     const meta = {
       rules: st.rules, targets: st.targets, rewards: st.rewards, imports: st.imports,
       dayNotes: st.dayNotes, prePlans: st.prePlans, settings: st.settings,
       holidays: st.holidays || {}, holidaysMeta: st.holidaysMeta || { source: 'manual', segment: 'FO', fetchedAt: null },
-      pcrHistory: st.pcrHistory || {},
       xpBonus: st.xpBonus || 0, xpPenalty: st.xpPenalty || 0, theme: st.theme || 'dark', isDemo: !!st.isDemo
     };
-    entries.tk_meta = JSON.stringify(meta);
+    putSharded(entries, shards, 'tk_meta', JSON.stringify(meta));
+    // Keep pcrHistory separate from tk_meta (and slimmed to last 7 keys) so meta stays tiny
+    const pcrSlim = {};
+    const pKeys = Object.keys(st.pcrHistory || {}).sort().slice(-7);
+    pKeys.forEach(k => {
+      const arr = Array.isArray(st.pcrHistory[k]) ? st.pcrHistory[k] : [];
+      pcrSlim[k] = arr.slice(-28).map(h => ({
+        slot: h.slot, spot: h.spot, pcrOi: h.pcrOi, pcrVol: h.pcrVol,
+        atmPcrVol: h.atmPcrVol, ceVol: h.ceVol, peVol: h.peVol,
+        netOiDiff: h.netOiDiff, atmStraddle: h.atmStraddle
+      }));
+    });
+    putSharded(entries, shards, 'tk_pcr_history', JSON.stringify(pcrSlim));
+
     const tMonths = {};
     (st.trades || []).forEach(t => {
       const ym = String(t.date || localDay()).slice(0, 7).replace('-', '_');
@@ -627,39 +664,52 @@
       if (slim.shotData && slim.shotDriveId) delete slim.shotData;
       tMonths[ym].push(slim);
     });
-    Object.keys(tMonths).forEach(ym => { entries['tk_trades_' + ym] = JSON.stringify(tMonths[ym]); });
+    Object.keys(tMonths).forEach(ym => { putSharded(entries, shards, 'tk_trades_' + ym, JSON.stringify(tMonths[ym])); });
     const lMonths = {};
     Object.keys(st.ruleLogs || {}).forEach(iso => {
       const ym = iso.slice(0, 7).replace('-', '_');
       if (!lMonths[ym]) lMonths[ym] = {};
       lMonths[ym][iso] = st.ruleLogs[iso];
     });
-    Object.keys(lMonths).forEach(ym => { entries['tk_logs_' + ym] = JSON.stringify(lMonths[ym]); });
+    Object.keys(lMonths).forEach(ym => { putSharded(entries, shards, 'tk_logs_' + ym, JSON.stringify(lMonths[ym])); });
     entries.tk_months = JSON.stringify({ trades: Object.keys(tMonths), logs: Object.keys(lMonths) });
+    entries.tk_shards = JSON.stringify(shards);
     return entries;
   }
 
   function deserializeChunkedData(data) {
     if (!data || typeof data !== 'object') return null;
     // Backward compatibility with legacy single tk_state cell
-    if (!data.tk_meta && data.tk_state) {
+    if (!data.tk_meta && !data.tk_meta__p0 && data.tk_state) {
       const old = typeof data.tk_state === 'string' ? JSON.parse(data.tk_state) : data.tk_state;
       return old && Array.isArray(old.trades) ? ensureStateShape(old) : null;
     }
-    if (!data.tk_meta) return null;
-    const meta = typeof data.tk_meta === 'string' ? JSON.parse(data.tk_meta) : data.tk_meta;
+    const shards = data.tk_shards ? (typeof data.tk_shards === 'string' ? JSON.parse(data.tk_shards) : data.tk_shards) : {};
+    const metaRaw = getSharded(data, shards, 'tk_meta');
+    if (!metaRaw) return null;
+    const meta = JSON.parse(metaRaw);
+    const pcrRaw = getSharded(data, shards, 'tk_pcr_history');
+    if (pcrRaw) {
+      try { meta.pcrHistory = JSON.parse(pcrRaw); } catch (e) {}
+    }
     const trades = [], ruleLogs = {};
     const manifest = data.tk_months ? (typeof data.tk_months === 'string' ? JSON.parse(data.tk_months) : data.tk_months) : null;
-    const tKeys = manifest && Array.isArray(manifest.trades) ? manifest.trades.map(ym => 'tk_trades_' + ym) : Object.keys(data).filter(k => k.startsWith('tk_trades_'));
-    const lKeys = manifest && Array.isArray(manifest.logs) ? manifest.logs.map(ym => 'tk_logs_' + ym) : Object.keys(data).filter(k => k.startsWith('tk_logs_'));
+    const tKeys = manifest && Array.isArray(manifest.trades)
+      ? manifest.trades.map(ym => 'tk_trades_' + ym)
+      : Array.from(new Set(Object.keys(data).filter(k => k.startsWith('tk_trades_')).map(k => k.replace(/__p\d+$/, ''))));
+    const lKeys = manifest && Array.isArray(manifest.logs)
+      ? manifest.logs.map(ym => 'tk_logs_' + ym)
+      : Array.from(new Set(Object.keys(data).filter(k => k.startsWith('tk_logs_')).map(k => k.replace(/__p\d+$/, ''))));
     tKeys.forEach(k => {
-      if (!data[k]) return;
-      const arr = typeof data[k] === 'string' ? JSON.parse(data[k]) : data[k];
+      const raw = getSharded(data, shards, k);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
       if (Array.isArray(arr)) trades.push.apply(trades, arr);
     });
     lKeys.forEach(k => {
-      if (!data[k]) return;
-      const obj = typeof data[k] === 'string' ? JSON.parse(data[k]) : data[k];
+      const raw = getSharded(data, shards, k);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
       if (obj && typeof obj === 'object') Object.assign(ruleLogs, obj);
     });
     return ensureStateShape(Object.assign({}, meta, { trades, ruleLogs }));
@@ -2541,10 +2591,10 @@
         state.pcrHistory[hKey] = merged;
         res.history = merged;
         saveMpCache(res.underlying || ui.market.underlying || 'NIFTY', res);
-        // Keep only last 10 keys locally
+        // Keep only last 10 keys locally (do NOT trigger full Sheets push — Apps Script already stores PCR in PropertiesService!)
         const keys = Object.keys(state.pcrHistory).sort();
         while (keys.length > 10) delete state.pcrHistory[keys.shift()];
-        saveState();
+        saveState(null, true);
       }
       ui.market.lastAutoSlot = res.slot || '';
       updateLiveDocTitle();
@@ -3501,16 +3551,20 @@
       </div>
 
       ${renderTermStrip(ui.market.underlying)}
-      ${renderGlobalCuesStrip()}
-      <div class="sec-jump">
-        <button type="button" onclick="TK.jumpToSec('mpTicket')">Analyst Ticket</button>
-        <button type="button" onclick="TK.jumpToSec('mpBrief')">Briefing</button>
-        <button type="button" onclick="TK.jumpToSec('mpConfl')">Strikes</button>
-        <button type="button" onclick="TK.jumpToSec('mpCharts')">Charts</button>
-        <button type="button" onclick="TK.jumpToSec('mpLog')">15m Log</button>
-        <button type="button" onclick="TK.jumpToSec('mpChain')">Chain</button>
-        <button type="button" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
-      </div>
+      ${(function () {
+        const mTab = ui.market.tab || 'desk';
+        const tabs = [
+          ['desk', 'Desk', 'fa-compass'],
+          ['chain', 'Strikes & Chain', 'fa-layer-group', oc && oc.chain ? oc.chain.length : ''],
+          ['charts', 'Charts', 'fa-chart-area', '6'],
+          ['log', 'PCR Log', 'fa-clock-rotate-left', hist.length ? String(hist.length) : '']
+        ];
+        return `<div class="sub-tabs" role="tablist">
+          ${tabs.map(t => `<button type="button" role="tab" class="sub-tab ${mTab === t[0] ? 'on' : ''}" onclick="TK.setMarketTab('${t[0]}')"><i class="fas ${t[2]}"></i><span>${t[1]}</span>${t[3] ? `<small>${t[3]}</small>` : ''}</button>`).join('')}
+          <button type="button" class="sub-tab icon-only" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
+        </div>`;
+      })()}
+      <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'desk' ? 'on' : ''}">${renderGlobalCuesStrip()}</div>
 
       ${ui.market.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Market Data Notice</b><span>${esc(ui.market.err)}</span></div></div>` : ''}
       ${mp && mp.warnings && mp.warnings.length ? `<div class="breaker warn" style="margin-bottom:14px"><i class="fas fa-circle-info txt-amber"></i><div><b>Partial Feed Warning</b><span>${esc(mp.warnings.join(' · '))}</span></div></div>` : ''}
@@ -3526,6 +3580,7 @@
           </div>
         </div>
       </div>` : `
+        <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'desk' ? 'on' : ''}">
         <div class="sig-item ${verdict.cls === 'win' ? 'ok' : verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
           <i class="fas ${verdict.cls === 'win' ? 'fa-arrow-trend-up' : verdict.cls === 'loss' ? 'fa-arrow-trend-down' : 'fa-wave-square'}"></i>
           <div>
@@ -3602,8 +3657,10 @@
           <div class="prop-tile"><span>Support / Resistance</span><b class="tabular" style="font-size:1rem">${oc ? `${oc.maxPeStrike} / ${oc.maxCeStrike}` : '—'}</b><small>Fresh walls: PE+${oc ? oc.maxPeChgStrike : '—'} · CE+${oc ? oc.maxCeChgStrike : '—'}</small></div>
           <div class="prop-tile"><span>ATM Straddle / Max Pain</span><b class="tabular txt-amber">${oc ? '±' + Math.round(oc.atmStraddle) + 'p' : '—'}</b><small>Max Pain: ${oc ? oc.maxPain : '—'} · ATM ${oc ? oc.atmStrike : '—'}</small></div>
         </div>
+        </div>
       `}
 
+      <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'chain' ? 'on' : ''}">
       ${mp ? (function () {
         const cf = buildOptionsConfluence(mp, hist);
         const tc = cf.tech;
@@ -3650,7 +3707,9 @@
           </div>
         `;
       })() : ''}
+      </div>
 
+      <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'charts' ? 'on' : ''}">
       ${oc && oc.chain && oc.chain.length ? `
         <div id="mpCharts" class="grid-2" style="margin-bottom:16px">
           <div class="card">
@@ -3698,7 +3757,9 @@
         ` : ''}
         <div class="ins-item"><span class="ico sm sky"><i class="fas fa-clock"></i></span><div><b>Background 15-Min Recording (Optional)</b><span>In Apps Script editor, run <code>setupPcr15MinTrigger()</code> once to log NIFTY PCR every 15 min (Mon–Fri 09:15–15:35 IST) even while your browser is closed!</span></div></div>
       </div>
+      </div>
 
+      <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'log' ? 'on' : ''}">
       <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
           <div class="sec-h" style="margin-top:0"><h2>Today vs Previous Day PCR</h2><span class="tag">${(function(){var md=getMultiDayPcrData(ui.market.underlying);return md.prevDay?md.prevDay.date:md.totalSavedDays+' day(s)';})()}</span></div>
@@ -3742,7 +3803,9 @@
           }).join('')}</tbody>
         </table></div>` : `<div class="empty" style="padding:20px"><p>No 15-min PCR readings saved today yet. Click <b>Fetch Live Pulse</b> to log your first slot.</p></div>`}
       </div>
+      </div>
 
+      <div class="tk-tab-pane ${(ui.market.tab || 'desk') === 'chain' ? 'on' : ''}">
       ${oc && oc.chain && oc.chain.length ? `<div id="mpChain" class="card">
         <div class="sec-h" style="margin-top:0"><h2>ATM ± 8 Option Chain (OI Walls)</h2><span class="tag amber">ATM ${oc.atmStrike}</span></div>
         ${(function () {
@@ -3765,11 +3828,15 @@
             }).join('')}</tbody>
           </table></div>`;
         })()}
-      </div>` : ''}`;
-    if (hist.length) drawPcrChart(hist);
-    drawPulseTerminalCharts(mp, hist);
-    const _md = getMultiDayPcrData(ui.market.underlying);
-    if (_md.prevDay && hist.length) drawPcrCompareChart(hist, _md.prevDay);
+      </div>` : ''}</div>`;
+    const _mTab = ui.market.tab || 'desk';
+    if (_mTab === 'charts') {
+      if (hist.length) drawPcrChart(hist);
+      drawPulseTerminalCharts(mp, hist);
+    } else if (_mTab === 'log') {
+      const _md = getMultiDayPcrData(ui.market.underlying);
+      if (_md.prevDay && hist.length) drawPcrCompareChart(hist, _md.prevDay);
+    }
   }
 
   /* ===================== INDEX MOVERS: NIFTY 50 & BANKNIFTY PULLERS / DRAGGERS ===================== */
@@ -3984,17 +4051,22 @@
       </div>
 
       ${renderTermStrip(idx)}
-      <div class="sec-jump">
-        <button type="button" onclick="TK.jumpToSec('mvPd')">Pullers / Draggers</button>
-        <button type="button" onclick="TK.jumpToSec('mvCalc')">Breakout Calc</button>
-        <button type="button" onclick="TK.jumpToSec('mvVol')">Volume Flow</button>
-        <button type="button" onclick="TK.jumpToSec('mvFlip')">Flip Radar</button>
-        <button type="button" onclick="TK.jumpToSec('mvCharts')">Charts</button>
-        <button type="button" onclick="TK.jumpToSec('mvNews')">News</button>
-        <button type="button" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
-      </div>
+      ${(function () {
+        const mvTab = ui.movers.tab || 'pd';
+        const tabs = [
+          ['pd', 'Pullers & Draggers', 'fa-scale-balanced', mv && mv.stocks ? String(mv.stocks.length) : ''],
+          ['flow', 'Volume & Flips', 'fa-right-left', hwFlips && (hwFlips.bullFlips + hwFlips.bearFlips) ? String(hwFlips.bullFlips + hwFlips.bearFlips) : ''],
+          ['charts', 'Charts & Calc', 'fa-chart-column', '4'],
+          ['all', 'All 50 & News', 'fa-newspaper', ui.movers.newsData ? String(ui.movers.newsData.counts.total) : '']
+        ];
+        return `<div class="sub-tabs" role="tablist">
+          ${tabs.map(t => `<button type="button" role="tab" class="sub-tab ${mvTab === t[0] ? 'on' : ''}" onclick="TK.setMoversTab('${t[0]}')"><i class="fas ${t[2]}"></i><span>${t[1]}</span>${t[3] ? `<small>${t[3]}</small>` : ''}</button>`).join('')}
+          <button type="button" class="sub-tab icon-only" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
+        </div>`;
+      })()}
       ${ui.movers.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Movers Error</b><span>${esc(ui.movers.err)}</span></div></div>` : ''}
       ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load all ${idx === 'BANKNIFTY' ? '12 BANKNIFTY' : '50 NIFTY 50'} stocks directly from <b>Kotak Neo API</b> — live price, volume pressure, buy/sell signal &amp; point contribution.<br><span class="txt-dim" style="font-size:.73rem">Auto-resolves all tokens from Kotak's <code>nse_cm</code> scrip master (cached 7 days). Needs <b>app-script.gs v19</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
+        <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'pd' ? 'on' : ''}">
         <div class="sig-item ${mv.verdict.cls === 'win' ? 'ok' : mv.verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
           <i class="fas ${mv.verdict.cls === 'win' ? 'fa-arrow-trend-up' : mv.verdict.cls === 'loss' ? 'fa-arrow-trend-down' : 'fa-scale-balanced'}"></i>
           <div><b>${esc(mv.verdict.label)}</b><span>${esc(mv.verdict.desc)} · Source: <b>${esc(mv.source)}</b>${mv.approxNote ? ' · ' + esc(mv.approxNote) : ''}</span></div>
@@ -4045,7 +4117,9 @@
             </div>`;
           return `<div id="mvPd" class="pd-compare">${renderSide(pullAll, true)}${renderSide(dragAll, false)}</div>`;
         })()}
+        </div>
 
+        <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'flow' ? 'on' : ''}">
         ${vf ? `<div id="mvVol" class="card vol-card ${vf.cls}" style="margin-bottom:16px">
           <div class="sec-h" style="margin-top:0;margin-bottom:10px">
             <h2><i class="fas fa-chart-column ${vf.cls === 'win' ? 'txt-win' : vf.cls === 'loss' ? 'txt-loss' : 'txt-amber'}"></i> Buying vs Selling Volume Flow</h2>
@@ -4094,7 +4168,9 @@
             </tr>`).join('')}</tbody>
           </table></div>
         </div>` : ''}
+        </div>
 
+        <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'charts' ? 'on' : ''}">
         <div id="mvCharts" class="grid-2" style="margin-bottom:16px">
           <div class="card">
             <div class="sec-h" style="margin-top:0"><h2>Pullers vs Draggers (Points)</h2><span class="tag">Top 14 Movers</span></div>
@@ -4134,7 +4210,9 @@
             <div class="pd-calc-out" id="pdCalcOut"></div>
           </div>`;
         })()}
+        </div>
 
+        <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'all' ? 'on' : ''}">
         <div class="card">
           <div class="sec-h" style="margin-top:0">
             <h2>All ${mv.stocks.length} Constituents (${rows.length} shown)</h2>
@@ -4157,8 +4235,10 @@
             </tr>`).join('')}</tbody>
           </table></div>
         </div>
+        </div>
       `}
 
+      <div class="tk-tab-pane ${(ui.movers.tab || 'pd') === 'all' ? 'on' : ''}">
       <div id="mvNews" class="card" style="margin-top:16px">
         ${(function () {
           const nd = ui.movers.newsData;
@@ -4193,8 +4273,12 @@
           `;
         })()}
       </div>
+      </div>
 `;
-    if (mv) { drawMoversCharts(mv, trend, sec); calcBreakoutPreview(); }
+    if (mv) {
+      const _mvTab = ui.movers.tab || 'pd';
+      if (_mvTab === 'charts') { drawMoversCharts(mv, trend, sec); calcBreakoutPreview(); }
+    }
   }
 
   /* ===================== 2. CALENDAR HEATMAP ===================== */
@@ -5535,6 +5619,7 @@
         if (reopen) renderKotakModal();
         else if (ui.view === 'home') nav('home');
         if (res.connected) refreshKotakPositions(true);
+        refreshKotakArchivedDates(true);
         return true;
       }
     } catch (e) {}
@@ -5589,9 +5674,20 @@
           <button type="button" class="btn prim" onclick="TK.syncKotakTrades(false)" ${k.syncing ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${k.syncing ? 'fa-spin' : ''}"></i> ${k.syncing ? 'Syncing…' : 'Sync Today’s Trades Now'}</button>
         </div>`;
     }
+    const archBox = cloudOk ? `<div class="card" style="padding:12px;margin-top:12px;background:var(--chip)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <b style="font-size:.82rem"><i class="fas fa-calendar-check txt-amber"></i> Import Selected Day → Save to Sheet</b>
+        <button type="button" class="btn sm" style="padding:3px 9px;font-size:.68rem" onclick="TK.closeModal();TK.nav('import')"><i class="fas fa-file-excel txt-emerald"></i> Older CSV/Excel</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="kn_arch_date" type="date" value="${esc(k.archDate || localDay())}" onchange="TK.setKotakArchDate(this.value)" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--surface);color:var(--text);font-size:.8rem">
+        <button type="button" class="btn prim sm" onclick="TK.importKotakByDate()" ${k.archLoading ? 'disabled' : ''}><i class="fas fa-cloud-arrow-down ${k.archLoading ? 'fa-spin' : ''}"></i> ${k.archLoading ? 'Importing…' : 'Import &amp; Save'}</button>
+      </div>
+      ${k.archDates && k.archDates.length ? `<div class="chips" style="margin-top:8px">${k.archDates.slice(0, 8).map(d => `<button type="button" class="chip ${(k.archDate || localDay()) === d.date ? 'active' : ''}" onclick="TK.pickKotakArchDate('${esc(d.date)}')">${esc(d.date)} (${d.count})</button>`).join('')}</div>` : `<div class="txt-dim" style="font-size:.68rem;margin-top:7px">Kotak’s API only serves today’s live fills — every sync saves a copy into your <b>KotakArchive</b> sheet tab (run <code>setupDailyKotakArchiveTrigger()</code> once for auto 15:40 IST saves).</div>`}
+    </div>` : '';
     openModal(`<div class="modal-head"><h2><i class="fas fa-plug-circle-bolt txt-amber"></i> Kotak Neo Auto-Sync</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
       ${errMsg ? `<div class="breaker" style="margin-bottom:12px;padding:10px 12px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b style="font-size:.8rem">Kotak Neo Error</b><span>${esc(errMsg)}</span></div></div>` : ''}
-      ${bodyHtml}`);
+      ${bodyHtml}${archBox}`);
   }
 
   async function openKotakModal() {
@@ -5673,6 +5769,79 @@
     </div>`;
   }
 
+  async function refreshKotakArchivedDates(silent) {
+    if (!isCloudConfigured() || !TK_API.token) return;
+    try {
+      const res = await TK_API.kotakArchivedDates();
+      if (res && res.success && Array.isArray(res.dates)) {
+        ui.kotak.archDates = res.dates;
+        if (!silent && document.getElementById('kn_arch_date')) renderKotakModal();
+      }
+    } catch (e) {}
+  }
+
+  function ingestKotakFills(fills, srcLabel) {
+    const legs = fills.map(f => ({
+      date: f.date, time: f.time || '09:30', symbol: f.symbol,
+      optType: detectOptType(f.symbol, ''), side: f.side, qty: Number(f.qty) || 0,
+      price: Number(f.price) || 0, charges: estimateFnOCharges(f.side, f.qty, f.price)
+    })).filter(l => l.symbol && l.qty > 0);
+    const paired = pairOrdersFIFO(legs, srcLabel || 'Kotak Neo Live');
+    const existingKeys = new Set(state.trades.map(t => t.kotakKey || `${t.date}|${t.time}|${t.symbol}|${t.qty}|${t.entry}|${t.exit}`));
+    let added = 0;
+    paired.forEach(p => {
+      const key = `kn|${p.date}|${p.time}|${p.exitTime || ''}|${p.symbol}|${p.side}|${p.qty}|${p.entry}|${p.exit}`;
+      if (existingKeys.has(key)) return;
+      existingKeys.add(key);
+      p.id = 'kn_' + Date.now() + '_' + added;
+      p.kotakKey = key;
+      p.expiryDate = parseExpiryFromSymbol(p.symbol, p.date) || undefined;
+      p.setup = p.decision === 'Averaged Down' ? 'Kotak Neo (Avg)' : (srcLabel || 'Kotak Neo Live');
+      state.trades.push(p);
+      added++;
+    });
+    return { pairedCount: paired.length, added };
+  }
+
+  async function importKotakByDate(dateArg) {
+    const dt = String(dateArg || (document.getElementById('kn_arch_date') && document.getElementById('kn_arch_date').value) || ui.kotak.archDate || localDay()).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) { toast('Pick a valid date first.', 'loss'); return false; }
+    ui.kotak.archDate = dt;
+    ui.kotak.archLoading = true;
+    renderKotakModal();
+    try {
+      const res = await TK_API.kotakFetchDateTrades(dt);
+      if (!res || !res.success) {
+        const msg = (res && res.error) || 'Could not import selected date (deploy app-script.gs v23).';
+        renderKotakModal(msg); toast(msg, 'loss');
+        return false;
+      }
+      const fills = Array.isArray(res.fills) ? res.fills : [];
+      if (!fills.length) {
+        toast(`0 fills found for ${dt}.`, 'xp');
+        return true;
+      }
+      const { pairedCount, added } = ingestKotakFills(fills, res.source === 'archive' ? 'Kotak Archive' : 'Kotak Neo Live');
+      if (added > 0) {
+        state.isDemo = false;
+        saveState();
+        await pushToCloud(true);
+        nav(ui.view);
+        toast(`Imported ${added} trade(s) from ${dt} (${res.source}) & saved to Sheet!`, 'win');
+      } else {
+        toast(`All ${pairedCount} trade(s) from ${dt} are already saved.`, 'xp');
+      }
+      refreshKotakArchivedDates(true);
+      return true;
+    } catch (e) {
+      renderKotakModal(e.message || 'Archive import error');
+      return false;
+    } finally {
+      ui.kotak.archLoading = false;
+      if (document.getElementById('kn_arch_date')) renderKotakModal();
+    }
+  }
+
   async function syncKotakTrades(silent) {
     if (!isCloudConfigured() || !TK_API.token) return false;
     if (ui.kotak.syncing) return false;
@@ -5699,26 +5868,8 @@
         if (!silent) toast('Kotak connected — 0 fills today so far.', 'xp');
         return true;
       }
-      const legs = fills.map(f => ({
-        date: f.date, time: f.time || '09:30', symbol: f.symbol,
-        optType: detectOptType(f.symbol, ''), side: f.side, qty: Number(f.qty) || 0,
-        price: Number(f.price) || 0, charges: estimateFnOCharges(f.side, f.qty, f.price)
-      })).filter(l => l.symbol && l.qty > 0);
-      const paired = pairOrdersFIFO(legs, 'Kotak Neo Live');
-      // Deterministic dedup key so repeated 2-min polls never duplicate trades!
-      const existingKeys = new Set(state.trades.map(t => t.kotakKey || `${t.date}|${t.time}|${t.symbol}|${t.qty}|${t.entry}|${t.exit}`));
-      let added = 0;
-      paired.forEach(p => {
-        const key = `kn|${p.date}|${p.time}|${p.exitTime || ''}|${p.symbol}|${p.side}|${p.qty}|${p.entry}|${p.exit}`;
-        if (existingKeys.has(key)) return;
-        existingKeys.add(key);
-        p.id = 'kn_' + Date.now() + '_' + added;
-        p.kotakKey = key;
-        p.expiryDate = parseExpiryFromSymbol(p.symbol, p.date) || undefined;
-        p.setup = p.decision === 'Averaged Down' ? 'Kotak Neo (Avg)' : 'Kotak Neo Live';
-        state.trades.push(p);
-        added++;
-      });
+      const { pairedCount, added } = ingestKotakFills(fills, 'Kotak Neo Live');
+      const paired = { length: pairedCount };
       if (added > 0) {
         state.isDemo = false;
         saveState(state, true);
@@ -5957,13 +6108,18 @@
       toast(k === 'kotakAutoPoll' ? (val ? 'Live 2-min market-hours auto-sync ON' : 'Auto-sync OFF') : (val ? 'F&O charge estimate ON' : 'F&O charge estimate OFF'), 'xp');
     },
     syncKotakTrades,
+    importKotakByDate,
+    setKotakArchDate: d => { ui.kotak.archDate = d; },
+    pickKotakArchDate: d => { ui.kotak.archDate = d; renderKotakModal(); },
     refreshLiveNow: async () => { await refreshKotakPositions(false); await syncKotakTrades(true); },
     fetchMarketPulse,
     fillPlanFromPulse,
     setMarketUnderlying: u => { ui.market.underlying = u; ui.market.data = loadMpCache(u); syncRouteHash('market', u, true); renderMarketPulse(document.getElementById('viewRoot')); fetchMarketPulse(false); },
+    setMarketTab: t => { ui.market.tab = t; try { localStorage.setItem('tk_mp_tab', t); } catch (e) {} renderMarketPulse(document.getElementById('viewRoot')); },
     toggleMarketAuto: v => { ui.market.auto15m = !!v; try { localStorage.setItem('tk_market_auto15m', v ? '1' : '0'); } catch (e) {} toast(v ? 'Auto 15m ON (clock-aligned to :00/:15/:30/:45 IST, saved across refreshes!)' : 'Auto 15m OFF', 'xp'); if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot')); },
     fetchIndexMovers,
     setMoversIndex: idx => { ui.movers.index = idx; ui.movers.data = loadMvCache(idx); ui.movers.err = ''; syncRouteHash('movers', idx, true); renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
+    setMoversTab: t => { ui.movers.tab = t; try { localStorage.setItem('tk_mv_tab', t); } catch (e) {} renderIndexMovers(document.getElementById('viewRoot')); },
     setMoversFilter: f => { ui.movers.filter = f; renderIndexMovers(document.getElementById('viewRoot')); },
     sortPdTables: col => {
       if (ui.movers.pdSortCol === col) ui.movers.pdSortDir = ui.movers.pdSortDir === 'desc' ? 'asc' : 'desc';

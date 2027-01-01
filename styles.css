@@ -816,6 +816,20 @@ body.light .pd-red .pd-tbl thead th{color:#991b1b}
 .gate-row i{margin-top:2px;flex:0 0 auto}
 .gate-row b{display:block;font-size:.8rem}
 .gate-row span{display:block;color:var(--dim);font-size:.72rem;margin-top:1px}
+
+/* Sticky Sub-Page Tab Bar for Market Pulse & Index Movers */
+.sub-tabs{display:flex;gap:6px;overflow-x:auto;position:sticky;top:0;z-index:20;background:var(--bg);padding:6px 0 10px;margin:0 0 10px;border-bottom:1px solid var(--line);scrollbar-width:none}
+.sub-tabs::-webkit-scrollbar{display:none}
+.sub-tab{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border-radius:11px;border:1px solid var(--line);background:var(--surface);color:var(--dim);font-size:.78rem;font-weight:700;cursor:pointer;transition:.14s;white-space:nowrap}
+.sub-tab:hover{color:var(--text);border-color:var(--line-s)}
+.sub-tab.on{background:var(--accent);border-color:var(--accent);color:#0b0d0c}
+.sub-tab small{font-size:.63rem;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,.14);font-weight:800}
+.sub-tab.on small{background:rgba(0,0,0,.18);color:#0b0d0c}
+.sub-tab.icon-only{margin-left:auto;padding:8px 10px}
+.tk-tab-pane{display:none}
+.tk-tab-pane.on{display:block;animation:tkFadeIn .16s ease}
+@keyframes tkFadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (max-width:600px){.sub-tab{padding:7px 11px;font-size:.73rem}}
 .pd-calc-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
 .pd-calc-bar label{display:flex;flex-direction:column;gap:4px;font-size:.66rem;text-transform:uppercase;color:var(--dim);font-weight:700;min-width:150px}
 .pd-calc-bar select,.pd-calc-bar input{padding:7px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.82rem;font-weight:600;outline:none}
