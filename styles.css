@@ -786,6 +786,36 @@ body.light .pd-red .pd-tbl thead th{color:#991b1b}
 .pd-heat.up{background:#22c55e}
 .pd-heat.dn{background:#ef4444}
 @media (max-width:600px){.pd-hero-pill{font-size:1.55rem;padding:5px 14px}.pd-tbl td{padding:6px 7px!important;font-size:.71rem}}
+
+/* Senior Desk UX: Live Status Dot, Section Jump Strip & Shortcut Sheet */
+.mkt-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dim);margin-right:5px;vertical-align:middle}
+.mkt-dot.live{background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.22);animation:tkPulse 1.8s ease-in-out infinite}
+@keyframes tkPulse{0%,100%{opacity:1}50%{opacity:.45}}
+.sec-jump{display:flex;gap:6px;overflow-x:auto;padding:2px 0 10px;margin-bottom:4px;scrollbar-width:none}
+.sec-jump::-webkit-scrollbar{display:none}
+.sec-jump button{flex:0 0 auto;border:1px solid var(--line);background:var(--surface);color:var(--dim);padding:5px 11px;border-radius:999px;font-size:.7rem;font-weight:700;cursor:pointer;transition:.14s}
+.sec-jump button:hover{color:var(--text);border-color:var(--accent);background:var(--chip)}
+.hk-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.hk-grid>div{display:flex;align-items:center;gap:9px;padding:8px 10px;background:var(--chip);border:1px solid var(--line);border-radius:10px;font-size:.78rem}
+.hk-grid kbd{min-width:26px;text-align:center;padding:3px 7px;border-radius:6px;background:var(--surface);border:1px solid var(--line-s);font-weight:800;font-size:.72rem;color:var(--amber)}
+@media (max-width:600px){.hk-grid{grid-template-columns:1fr}}
+
+/* India VIX & Global Cues Strip + Pre-Trade Gate Modal */
+.cues-strip{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:14px}
+.cues-row{display:flex;gap:8px;overflow-x:auto;align-items:stretch;scrollbar-width:none}
+.cues-row::-webkit-scrollbar{display:none}
+.cue-tile{flex:1 0 auto;min-width:104px;background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:6px 10px}
+.cue-tile span{display:block;font-size:.58rem;text-transform:uppercase;color:var(--dim);font-weight:700;letter-spacing:.04em}
+.cue-tile b{display:block;font-size:.86rem;font-weight:800;line-height:1.2}
+.cue-tile small{display:block;font-size:.64rem;font-weight:700}
+.gate-list{display:flex;flex-direction:column;gap:7px;margin:12px 0}
+.gate-row{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:11px;border:1px solid var(--line);background:var(--chip);font-size:.78rem}
+.gate-row.go{border-color:rgba(var(--win-rgb),.36);background:rgba(var(--win-rgb),.06)}
+.gate-row.warn{border-color:rgba(var(--amber-rgb),.36);background:rgba(var(--amber-rgb),.06)}
+.gate-row.stop{border-color:rgba(var(--loss-rgb),.4);background:rgba(var(--loss-rgb),.07)}
+.gate-row i{margin-top:2px;flex:0 0 auto}
+.gate-row b{display:block;font-size:.8rem}
+.gate-row span{display:block;color:var(--dim);font-size:.72rem;margin-top:1px}
 .pd-calc-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
 .pd-calc-bar label{display:flex;flex-direction:column;gap:4px;font-size:.66rem;text-transform:uppercase;color:var(--dim);font-weight:700;min-width:150px}
 .pd-calc-bar select,.pd-calc-bar input{padding:7px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.82rem;font-weight:600;outline:none}

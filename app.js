@@ -603,6 +603,7 @@
     kotakPcrHistory(date) { return this.call('kotakPcrHistory', date ? { date } : null, null, 15000); },
     kotakIndexMovers(index, mode) { return this.call('kotakIndexMovers', { index: index || 'NIFTY', mode: mode || 'fast' }, null, mode === 'nse' ? 35000 : 25000); },
     kotakRefreshMaster() { return this.call('kotakRefreshMaster', null, {}, 25000); },
+    kotakGlobalCues() { return this.call('kotakGlobalCues', null, null, 20000); },
     kotakNewsCatalysts(query) { return this.call('kotakNewsCatalysts', { query: query || 'NIFTY' }, null, 20000); }
   };
 
@@ -1906,33 +1907,94 @@
   function shakeShell() { const r = document.getElementById('viewRoot'); if (!r) return; r.classList.remove('shake'); void r.offsetWidth; r.classList.add('shake'); }
 
   /* ===================== Navigation Shell ===================== */
+  function playDeskChime(kind) {
+    try {
+      if (localStorage.getItem('tk_desk_sound') !== '1') return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = kind === 'bull' ? 660 : kind === 'bear' ? 390 : 520;
+      g.gain.setValueAtTime(0.06, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.connect(g); g.connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 0.23);
+    } catch (e) {}
+  }
+  function updateLiveDocTitle() {
+    try {
+      const u = ui.view === 'movers' ? (ui.movers.index || 'NIFTY') : (ui.market.underlying || 'NIFTY');
+      const mp = loadMpCache(u), mv = loadMvCache(u);
+      const spot = (ui.view === 'movers' && mv && mv.spot) ? mv.spot : (mp && mp.spot && mp.spot.ltp ? mp.spot : (mv && mv.spot ? mv.spot : null));
+      if (!spot || !spot.ltp) { document.title = 'TradeKeep — Options Desk Terminal'; return; }
+      const pct = Number(spot.changePct != null ? spot.changePct : spot.pChange || 0);
+      const pcr = mp && mp.optionChain ? ` · PCR ${mp.optionChain.pcrOi.toFixed(2)}` : '';
+      document.title = `${u} ${Math.round(spot.ltp).toLocaleString('en-IN')} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)${pcr} | TradeKeep`;
+    } catch (e) {}
+  }
+  function jumpToSec(id) {
+    try {
+      const el = document.getElementById(id);
+      if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) {}
+  }
+  function openHotkeysModal() {
+    openModal(`<div class="modal-head"><h2><i class="fas fa-keyboard txt-amber"></i> Desk Keyboard Shortcuts</h2><button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button></div>
+      <div class="hk-grid">
+        <div><kbd>1</kbd><span>Overview</span></div>
+        <div><kbd>2</kbd><span>Market Pulse (Options Desk)</span></div>
+        <div><kbd>3</kbd><span>Index Movers (Pullers &amp; Draggers)</span></div>
+        <div><kbd>4</kbd><span>P&amp;L Calendar</span></div>
+        <div><kbd>5</kbd><span>Insights &amp; Edge</span></div>
+        <div><kbd>R</kbd><span>Refresh active live feed (Pulse / Movers)</span></div>
+        <div><kbd>N</kbd><span>Log New Trade</span></div>
+        <div><kbd>G</kbd><span>Pre-Trade "Should I Buy?" Gate</span></div>
+        <div><kbd>C</kbd><span>Position Size &amp; Risk Calculator</span></div>
+        <div><kbd>T</kbd><span>Toggle Dark / Light Theme</span></div>
+        <div><kbd>?</kbd><span>Show this shortcut sheet</span></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn prim" onclick="TK.closeModal()">Got it</button></div>`);
+  }
   function renderRail() {
     const xp = calcXP();
-    const items = [
+    const mktOpen = isMarketHoursIST();
+    const unrev = state.trades.filter(isUnreviewed).length;
+    const deskItems = [
       { id: 'home', label: 'Overview', ico: 'fa-house', col: 'accent' },
-      { id: 'market', label: 'Market Pulse', ico: 'fa-wave-square', col: 'amber', badge: 'PCR', hot: true },
-      { id: 'movers', label: 'Index Movers', ico: 'fa-scale-balanced', col: 'sky', badge: '50', hot: false },
+      { id: 'market', label: 'Market Pulse', ico: 'fa-wave-square', col: 'amber', badge: mktOpen ? 'LIVE' : 'PCR', hot: mktOpen },
+      { id: 'movers', label: 'Index Movers', ico: 'fa-scale-balanced', col: 'sky', badge: '50', hot: false }
+    ];
+    const perfItems = [
       { id: 'calendar', label: 'P&L Calendar', ico: 'fa-calendar-days', col: 'win' },
       { id: 'analytics', label: 'CE/PE & Time Edge', ico: 'fa-chart-line', col: 'sky' },
-      { id: 'import', label: 'Import Excel', ico: 'fa-file-excel', col: 'emerald' },
-      { id: 'targets', label: '5-Year Targets', ico: 'fa-bullseye', col: 'pink' },
-      { id: 'coach', label: 'Mistake Coach', ico: 'fa-brain', col: 'loss', badge: (function(){var u=state.trades.filter(isUnreviewed).length;return u?u+' new':'';})(), hot: true },
-      { id: 'rules', label: 'Rules & Streaks', ico: 'fa-shield-halved', col: 'amber', badge: xp.streak ? `🔥 ${xp.streak}d` : '', hot: true },
-      { id: 'rewards', label: 'XP & Rewards', ico: 'fa-trophy', col: 'amber', badge: `LV ${xp.rank.lv}` },
-      { id: 'journal', label: 'Tradebook', ico: 'fa-book-open', col: 'win', badge: String(state.trades.length) }
+      { id: 'journal', label: 'Tradebook', ico: 'fa-book-open', col: 'win', badge: String(state.trades.length) },
+      { id: 'import', label: 'Import Excel', ico: 'fa-file-excel', col: 'emerald' }
     ];
+    const discItems = [
+      { id: 'coach', label: 'Mistake Coach', ico: 'fa-brain', col: 'loss', badge: unrev ? unrev + ' new' : '', hot: !!unrev },
+      { id: 'rules', label: 'Rules & Streaks', ico: 'fa-shield-halved', col: 'amber', badge: xp.streak ? `🔥 ${xp.streak}d` : '', hot: !!xp.streak },
+      { id: 'targets', label: '5-Year Targets', ico: 'fa-bullseye', col: 'pink' },
+      { id: 'rewards', label: 'XP & Rewards', ico: 'fa-trophy', col: 'amber', badge: `LV ${xp.rank.lv}` }
+    ];
+    const btnHtml = i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`;
     document.getElementById('rail').innerHTML = `
       <button type="button" class="brand" onclick="nav('home')">
         <img src="./assets/tradekeep-logo.svg" alt="TradeKeep">
-        <div><b>TradeKeep</b><small>Pro Trading Desk</small></div>
+        <div><b>TradeKeep</b><small><span class="mkt-dot ${mktOpen ? 'live' : ''}"></span>${mktOpen ? 'NSE LIVE' : 'Market Closed'}</small></div>
       </button>
       <div class="r-grp">
-        <div class="r-lbl">Workspace</div>
-        ${items.slice(0, 6).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
+        <div class="r-lbl">Live Desk</div>
+        ${deskItems.map(btnHtml).join('')}
       </div>
       <div class="r-grp">
-        <div class="r-lbl">Growth &amp; Discipline</div>
-        ${items.slice(6).map(i => `<button type="button" class="r-item ${ui.view === i.id ? 'active' : ''}" onclick="nav('${i.id}')"><span class="r-ic ${i.col}"><i class="fas ${i.ico}"></i></span><span>${i.label}</span>${i.badge ? `<span class="r-badge ${i.hot ? 'hot' : ''}">${i.badge}</span>` : ''}</button>`).join('')}
+        <div class="r-lbl">Performance</div>
+        ${perfItems.map(btnHtml).join('')}
+      </div>
+      <div class="r-grp">
+        <div class="r-lbl">Discipline</div>
+        ${discItems.map(btnHtml).join('')}
       </div>
       <div class="r-rank" onclick="nav('rewards')">
         <div class="r-rank-top"><b><i class="fas ${xp.rank.ico} txt-amber"></i> ${esc(xp.rank.name)}</b><span>LV ${xp.rank.lv}</span></div>
@@ -1947,7 +2009,7 @@
   function syncBnav() {
     document.querySelectorAll('#bnav .bn[data-v]').forEach(b => {
       const v = b.getAttribute('data-v');
-      b.classList.toggle('active', v === ui.view || (v === 'more' && ['market', 'movers', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
+      b.classList.toggle('active', v === ui.view || (v === 'more' && ['calendar', 'analytics', 'import', 'targets', 'coach', 'rules', 'rewards', 'journal'].includes(ui.view)));
     });
   }
   function destroyCharts() { Object.keys(ui.charts).forEach(k => { try { ui.charts[k].destroy(); } catch (e) {} }); ui.charts = {}; }
@@ -2485,6 +2547,7 @@
         saveState();
       }
       ui.market.lastAutoSlot = res.slot || '';
+      updateLiveDocTitle();
       if (!silent) toast(`${res.underlying} Pulse updated (${res.slot})!`, 'win');
       return true;
     } catch (e) {
@@ -3160,6 +3223,249 @@
     });
   }
 
+  /* ===================== INDIA VIX & GLOBAL CUES + TRADE GATE + MULTI-DAY PCR ===================== */
+  const CUES_CACHE_KEY = 'tk_global_cues_cache_v1';
+  function loadCuesCache() { try { return JSON.parse(localStorage.getItem(CUES_CACHE_KEY) || 'null'); } catch (e) { return null; } }
+  async function fetchGlobalCues(silent) {
+    if (!isCloudConfigured() || !TK_API.token) {
+      if (!silent) toast('Connect Cloud Sync first (uses app-script.gs v21).', 'loss');
+      return false;
+    }
+    if (ui.market.cuesLoading) return false;
+    ui.market.cuesLoading = true;
+    try {
+      const res = await TK_API.kotakGlobalCues();
+      if (!res || !res.success) {
+        if (!silent) toast((res && res.error) || 'Could not load VIX/Global cues (deploy app-script.gs v21).', 'loss');
+        return false;
+      }
+      try { localStorage.setItem(CUES_CACHE_KEY, JSON.stringify(res)); } catch (e) {}
+      if (!silent) toast('India VIX & Global Cues updated!', 'win');
+      return true;
+    } catch (e) {
+      if (!silent) toast(e.message || 'Global cues error', 'loss');
+      return false;
+    } finally {
+      ui.market.cuesLoading = false;
+      if (ui.view === 'market') renderMarketPulse(document.getElementById('viewRoot'));
+    }
+  }
+  function renderGlobalCuesStrip() {
+    const c = loadCuesCache();
+    const loading = !!ui.market.cuesLoading;
+    if (!c) {
+      return `<div class="cues-strip" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="txt-dim" style="font-size:.75rem"><i class="fas fa-globe txt-sky"></i> <b>India VIX &amp; Global Cues</b> — load S&amp;P Fut, Nasdaq Fut, USD/INR, Crude &amp; Gold (needs <b>app-script.gs v21</b>).</span>
+        <button type="button" class="btn sm" onclick="TK.fetchGlobalCues(false)" ${loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${loading ? 'fa-spin' : ''}"></i> Load VIX &amp; Cues</button>
+      </div>`;
+    }
+    const biasCls = c.bias === 'SUPPORTIVE' ? 'win' : c.bias === 'HEADWIND' ? 'loss' : 'amber';
+    const tile = (it, invert) => {
+      const pct = Number(it.pChange || 0);
+      const cls = invert ? (pct > 0 ? 'txt-loss' : pct < 0 ? 'txt-win' : '') : (pct > 0 ? 'txt-win' : pct < 0 ? 'txt-loss' : '');
+      return `<div class="cue-tile"><span>${esc(it.label)}</span><b class="tabular">${Number(it.ltp).toLocaleString('en-IN')}</b><small class="tabular ${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</small></div>`;
+    };
+    return `<div class="cues-strip">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span class="txt-dim" style="font-size:.66rem;font-weight:800;text-transform:uppercase;letter-spacing:.05em"><i class="fas fa-globe txt-sky"></i> VIX &amp; Global Macro</span>
+          <span class="tag ${biasCls}" style="font-size:.56rem">${esc(c.bias || 'NEUTRAL')}</span>
+          ${c.vixNote ? `<small class="txt-dim" style="font-size:.68rem">${esc(c.vixNote)}</small>` : ''}
+        </div>
+        <button type="button" class="btn sm" style="padding:3px 9px;font-size:.68rem" onclick="TK.fetchGlobalCues(false)" ${loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${loading ? 'fa-spin' : ''}"></i></button>
+      </div>
+      <div class="cues-row">
+        ${c.vix ? tile(c.vix, false) : ''}
+        ${(c.cues || []).map(it => tile(it, it.symbol === 'INR=X' || it.symbol === 'BZ=F')).join('')}
+      </div>
+    </div>`;
+  }
+
+  function evaluateTradeGate(sideRaw, lotsRaw) {
+    const side = sideRaw === 'PE' ? 'PE' : 'CE';
+    const lots = Math.max(1, Number(lotsRaw) || 1);
+    const u = ui.market.underlying || 'NIFTY';
+    const mp = loadMpCache(u), mv = loadMvCache(u);
+    const today = localDay();
+    const todayTrades = state.trades.filter(t => t.date === today);
+    const todayPnl = round2(todayTrades.reduce((s, t) => s + t.pnl, 0));
+    const maxLoss = Math.abs((state.settings && state.settings.dailyMaxLoss) || 3000);
+    const remRisk = round2(maxLoss + Math.min(0, todayPnl));
+    const checks = [];
+    let stops = 0, warns = 0, gos = 0;
+    const add = (lvl, title, detail) => {
+      if (lvl === 'stop') stops++; else if (lvl === 'warn') warns++; else gos++;
+      checks.push({ lvl, title, detail });
+    };
+
+    // 1) Market Desk & Trap check
+    if (mp && mp.optionChain) {
+      const h = (mp.history || []);
+      const tk = buildAnalystCallTicket(mp, h);
+      if (tk && tk.action === 'TRAP' && side === 'CE') add('stop', 'Trap Warning Active!', 'Live PCR/Volume flags selling into strength — avoid chasing CE.');
+      else if (tk && tk.action === 'ABSORB' && side === 'PE') add('stop', 'Dip Absorption Active!', 'Buyers are absorbing dips — avoid panic-buying PE.');
+      else if (tk && tk.action === side) add('go', `Desk Ticket Aligns (${side})`, `${tk.setup} · Confidence ${tk.conf}/100.`);
+      else if (tk && tk.action === 'WAIT') add('warn', 'Chop / Mixed Regime', 'Desk says Stand Aside — lower size or wait for breakout.');
+      else if (tk) add('stop', `Fighting Live Desk (${tk.action})`, `Market flows lean ${tk.action}, opposite to your ${side} BUY.`);
+    } else add('warn', 'No Live Pulse Data', 'Fetch Market Pulse first for PCR/OI verification.');
+
+    // 2) Equity Volume Pressure
+    const vf = mv && mv.volumeFlow && mv.volumeFlow.available ? mv.volumeFlow : null;
+    if (vf) {
+      if ((side === 'CE' && (vf.signal === 'BUY_SIGNAL' || vf.signal === 'ABSORPTION')) || (side === 'PE' && (vf.signal === 'SELL_SIGNAL' || vf.signal === 'DISTRIBUTION'))) {
+        add('go', `Volume Confirms ${side}`, `${vf.buyPressurePct}% buy pressure (${u} Movers).`);
+      } else if (vf.signal === 'CHOP') add('warn', 'Volume Balanced (Chop)', `${vf.buyPressurePct}% buy vs ${vf.sellPressurePct}% sell.`);
+      else add('stop', `Volume Opposes ${side}`, `Signal is ${vf.label}.`);
+    }
+
+    // 3) Top 10 Heavyweight Flip Radar
+    const fl = mv ? detectHeavyweightFlips(u, mv) : null;
+    if (fl && fl.hasBaseline) {
+      if (fl.bias === side) add('go', 'Heavyweights Flipping With You', fl.summary);
+      else if (fl.bias === 'CHOP' || fl.bias === 'FLAT') add('warn', 'No Clear Heavyweight Flip', fl.summary);
+      else add('stop', 'Heavyweights Flipping Against You', fl.summary);
+    }
+
+    // 4) Daily Max-Loss Budget
+    if (remRisk <= 0) add('stop', 'Daily Max Loss Reached!', `Today P&L ${fmtINR(todayPnl, true)} hit your ₹${maxLoss} cap — close terminal!`);
+    else if (remRisk < maxLoss * 0.35) add('warn', 'Low Risk Budget Remaining', `Only ${fmtINR(remRisk)} safe risk left today.`);
+    else add('go', 'Risk Budget Healthy', `${fmtINR(remRisk)} remaining today (P&L: ${fmtINR(todayPnl, true)}).`);
+
+    // 5) Cooldown / Revenge Check
+    const timed = todayTrades.filter(t => t.exitTime || t.time).sort((a, b) => (parseTimeMins(a.exitTime || a.time) || 0) - (parseTimeMins(b.exitTime || b.time) || 0));
+    const last = timed[timed.length - 1];
+    if (last && last.pnl < 0) {
+      const now = new Date();
+      const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+      const minsAgo = (ist.getHours() * 60 + ist.getMinutes()) - (parseTimeMins(last.exitTime || last.time) || 0);
+      if (minsAgo >= 0 && minsAgo <= 10) add('stop', `Cooldown Active (${minsAgo}m since loss)`, 'Wait 10+ minutes after a losing trade to avoid revenge entries.');
+      else add('go', 'Cooldown Clear', `Last loss was ${minsAgo}m ago.`);
+    } else add('go', 'No Recent Loss Tilt', 'Clear headspace for a planned entry.');
+
+    // 6) Morning Game Plan
+    const plan = state.prePlans && state.prePlans[today];
+    if (plan) {
+      const pDir = inferPlanDirection(plan);
+      if ((pDir === 'BULLISH' && side === 'PE') || (pDir === 'BEARISH' && side === 'CE')) {
+        add('warn', `Against Morning Game Plan (${pDir})`, 'Only flip bias consciously if live structure broke your invalidation.');
+      } else if (pDir === 'NO_TRADE') add('stop', 'Plan Said NO TRADE Today', 'Honor your morning discipline.');
+      else add('go', `Aligned With Game Plan (${pDir || 'Set'})`, plan.bias || 'Matches morning view.');
+    }
+
+    // 7) Personal Historical Time-Slot Edge
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60000);
+    const istMins = ist.getHours() * 60 + ist.getMinutes();
+    const curSlot = calcTimeSlots(state.trades).filter(s => s.n >= 2).find(s => {
+      const m = s.desc.match(/(\d{2}:\d{2})[–-](\d{2}:\d{2})/);
+      return m && istMins >= parseTimeMins(m[1]) && istMins <= parseTimeMins(m[2]);
+    });
+    if (curSlot) {
+      if (curSlot.net < 0 && curSlot.wr < 45) add('warn', `Weak Personal Window (${curSlot.label})`, `${fmtINR(curSlot.net)} (${Math.round(curSlot.wr)}% WR across ${curSlot.n}t).`);
+      else if (curSlot.net > 0) add('go', `Strong Personal Window (${curSlot.label})`, `${fmtINR(curSlot.net, true)} (${Math.round(curSlot.wr)}% WR).`);
+    }
+
+    // 8) Lot Size Check
+    const sa = detectLossSizeAsymmetry(state.trades);
+    if (sa.danger && lots > 2) add('warn', `Size Watch (${lots} lots)`, `Your historical losers average ${sa.ratio}× bigger size than winners — stick to 1–2 lots.`);
+    else add('go', `Lot Size OK (${lots} lot${lots === 1 ? '' : 's'})`, 'Keep fixed sizing with pre-set stop-loss.');
+
+    let verdict = 'GREEN LIGHT', vCls = 'win', vDesc = 'Conditions align well — enter only with a pre-set stop-loss.';
+    if (stops >= 2 || (remRisk <= 0)) { verdict = 'RED LIGHT — DO NOT TRADE'; vCls = 'loss'; vDesc = `${stops} blocker(s) triggered. Sitting flat protects your capital and streak.`; }
+    else if (stops === 1 || warns >= 3) { verdict = 'CAUTION — WAIT OR CUT SIZE'; vCls = 'amber'; vDesc = 'Mixed signals — wait for clean confirmation or halve your size.'; }
+    return { side, lots, checks, stops, warns, gos, verdict, vCls, vDesc };
+  }
+
+  function openTradeGateModal(sideArg, lotsArg) {
+    const side = sideArg === 'PE' ? 'PE' : 'CE';
+    const lots = Math.max(1, Number(lotsArg) || 1);
+    const ev = evaluateTradeGate(side, lots);
+    openModal(`
+      <div class="modal-head">
+        <div><h2><i class="fas fa-shield-halved txt-amber"></i> Should I Take This Trade?</h2><div class="txt-dim" style="font-size:.72rem">8-point pre-trade gate using live desk + your TradeKeep history</div></div>
+        <button type="button" class="icon-btn" onclick="TK.closeModal()"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <div class="chips">
+          <button type="button" class="chip ${side === 'CE' ? 'active' : ''}" onclick="TK.openTradeGateModal('CE', ${lots})">CE BUY</button>
+          <button type="button" class="chip ${side === 'PE' ? 'active' : ''}" onclick="TK.openTradeGateModal('PE', ${lots})">PE BUY</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:.75rem;margin-left:auto"><span class="txt-dim">Planned Lots:</span><input type="number" min="1" max="50" value="${lots}" style="width:62px;padding:5px 8px;border-radius:8px;border:1px solid var(--line-s);background:var(--chip);color:var(--text)" onchange="TK.openTradeGateModal('${side}', this.value)"></label>
+      </div>
+      <div class="sig-item ${ev.vCls === 'win' ? 'ok' : ev.vCls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:8px">
+        <i class="fas ${ev.vCls === 'win' ? 'fa-circle-check' : ev.vCls === 'loss' ? 'fa-ban' : 'fa-triangle-exclamation'}"></i>
+        <div><b>${esc(ev.verdict)}</b><span>${esc(ev.vDesc)} (${ev.gos} GO · ${ev.warns} Warn · ${ev.stops} Stop)</span></div>
+      </div>
+      <div class="gate-list">${ev.checks.map(c => `<div class="gate-row ${c.lvl}"><i class="fas ${c.lvl === 'go' ? 'fa-circle-check txt-win' : c.lvl === 'stop' ? 'fa-circle-xmark txt-loss' : 'fa-circle-exclamation txt-amber'}"></i><div><b>${esc(c.title)}</b><span>${esc(c.detail)}</span></div></div>`).join('')}</div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="TK.closeModal()">Stand Aside</button>
+        <button type="button" class="btn prim" onclick="TK.closeModal();TK.openTradeModal()">Proceed to Log Trade</button>
+      </div>
+    `);
+  }
+
+  function getMultiDayPcrData(underlying) {
+    const u = underlying === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY';
+    const today = localDay();
+    const store = state.pcrHistory || {};
+    const days = [];
+    Object.keys(store).forEach(k => {
+      const m = k.match(/^(NIFTY|BANKNIFTY)_(\d{4}-\d{2}-\d{2})$/);
+      if (m && m[1] === u && Array.isArray(store[k]) && store[k].length) days.push({ date: m[2], hist: store[k] });
+      else if (u === 'NIFTY' && /^\d{4}-\d{2}-\d{2}$/.test(k) && Array.isArray(store[k]) && store[k].length) {
+        if (!days.some(d => d.date === k)) days.push({ date: k, hist: store[k] });
+      }
+    });
+    days.sort((a, b) => a.date.localeCompare(b.date));
+    const prevDay = days.filter(d => d.date < today).slice(-1)[0] || null;
+    // Match saved PCR days against user's actual trades (Regime Backtest)
+    const buckets = {
+      bull: { label: 'Bullish PCR (≥ 1.10)', days: 0, net: 0, trades: 0 },
+      chop: { label: 'Chop PCR (0.90–1.10)', days: 0, net: 0, trades: 0 },
+      bear: { label: 'Bearish PCR (≤ 0.90)', days: 0, net: 0, trades: 0 }
+    };
+    days.forEach(d => {
+      const dTrades = state.trades.filter(t => t.date === d.date);
+      if (!dTrades.length) return;
+      const avgPcr = d.hist.reduce((s, h) => s + (Number(h.pcrOi) || 0), 0) / d.hist.length;
+      const bk = avgPcr >= 1.10 ? buckets.bull : avgPcr <= 0.90 ? buckets.bear : buckets.chop;
+      bk.days++;
+      bk.trades += dTrades.length;
+      bk.net += dTrades.reduce((s, t) => s + t.pnl, 0);
+    });
+    return { prevDay, totalSavedDays: days.length, buckets };
+  }
+
+  function drawPcrCompareChart(todayHist, prevDay) {
+    const el = document.getElementById('pcrCompareChart');
+    if (!el || typeof Chart === 'undefined' || !prevDay || !todayHist || !todayHist.length) return;
+    const isLight = document.body.classList.contains('light');
+    const tickC = isLight ? '#525e58' : '#8b9893';
+    const gridC = isLight ? 'rgba(24,24,20,.07)' : 'rgba(255,255,255,.06)';
+    const slotSet = {};
+    todayHist.forEach(h => { if (h.slot) slotSet[h.slot] = true; });
+    prevDay.hist.forEach(h => { if (h.slot) slotSet[h.slot] = true; });
+    const labels = Object.keys(slotSet).sort();
+    const mapT = {}, mapP = {};
+    todayHist.forEach(h => { mapT[h.slot] = h.pcrOi; });
+    prevDay.hist.forEach(h => { mapP[h.slot] = h.pcrOi; });
+    ui.charts.pcrCmp = new Chart(el.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          { label: 'Today PCR', data: labels.map(l => mapT[l] != null ? mapT[l] : null), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,.12)', spanGaps: true, borderWidth: 2.5, tension: 0.25, pointRadius: 2.5 },
+          { label: `Prev (${prevDay.date})`, data: labels.map(l => mapP[l] != null ? mapP[l] : null), borderColor: '#64748b', borderDash: [4, 4], spanGaps: true, borderWidth: 2, tension: 0.25, pointRadius: 2 }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: tickC, boxWidth: 11 } } },
+        scales: { x: { grid: { display: false }, ticks: { color: tickC, font: { size: 10 } } }, y: { grid: { color: gridC }, ticks: { color: tickC } } }
+      }
+    });
+  }
+
   function renderMarketPulse(root) {
     destroyCharts();
     const today = localDay();
@@ -3188,12 +3494,23 @@
         <div class="ph-actions">
           <div class="chips">${['NIFTY', 'BANKNIFTY'].map(u => `<button type="button" class="chip ${ui.market.underlying === u ? 'active' : ''}" onclick="TK.setMarketUnderlying('${u}')">${u}</button>`).join('')}</div>
           <label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" ${ui.market.auto15m ? 'checked' : ''} onchange="TK.toggleMarketAuto(this.checked)"><span>Auto 15m</span></label>
+          ${oc ? `<button type="button" class="btn" onclick="TK.openTradeGateModal()"><i class="fas fa-shield-halved txt-amber"></i> Should I Buy?</button>` : ''}
           ${oc ? `<button type="button" class="btn" onclick="TK.fillPlanFromPulse()"><i class="fas fa-compass txt-amber"></i> Fill Game Plan</button>` : ''}
           <button type="button" class="btn prim" onclick="TK.fetchMarketPulse(false)" ${ui.market.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.market.loading ? 'fa-spin' : ''}"></i> ${ui.market.loading ? 'Fetching…' : 'Fetch Live Pulse'}</button>
         </div>
       </div>
 
       ${renderTermStrip(ui.market.underlying)}
+      ${renderGlobalCuesStrip()}
+      <div class="sec-jump">
+        <button type="button" onclick="TK.jumpToSec('mpTicket')">Analyst Ticket</button>
+        <button type="button" onclick="TK.jumpToSec('mpBrief')">Briefing</button>
+        <button type="button" onclick="TK.jumpToSec('mpConfl')">Strikes</button>
+        <button type="button" onclick="TK.jumpToSec('mpCharts')">Charts</button>
+        <button type="button" onclick="TK.jumpToSec('mpLog')">15m Log</button>
+        <button type="button" onclick="TK.jumpToSec('mpChain')">Chain</button>
+        <button type="button" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
+      </div>
 
       ${ui.market.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Market Data Notice</b><span>${esc(ui.market.err)}</span></div></div>` : ''}
       ${mp && mp.warnings && mp.warnings.length ? `<div class="breaker warn" style="margin-bottom:14px"><i class="fas fa-circle-info txt-amber"></i><div><b>Partial Feed Warning</b><span>${esc(mp.warnings.join(' · '))}</span></div></div>` : ''}
@@ -3221,7 +3538,7 @@
           const tk = buildAnalystCallTicket(mp, hist);
           if (!tk) return '';
           const actLabel = tk.action === 'CE' ? 'CALL BUY (CE)' : tk.action === 'PE' ? 'PUT BUY (PE)' : tk.action === 'TRAP' ? 'TRAP — AVOID CE' : tk.action === 'ABSORB' ? 'ABSORB — AVOID PE' : 'STAND ASIDE';
-          return `<div class="analyst-ticket ${tk.actionCls}">
+          return `<div id="mpTicket" class="analyst-ticket ${tk.actionCls}">
             <div class="at-top">
               <div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -3252,7 +3569,7 @@
         ${(function () {
           const br = buildSmartMarketBrief(mp, hist);
           if (!br) return '';
-          return `<div class="ai-brief ${br.tone}">
+          return `<div id="mpBrief" class="ai-brief ${br.tone}">
             <div class="pm-head" style="margin-bottom:8px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="ico sm ${br.tone === 'win' ? 'win' : br.tone === 'loss' ? 'loss' : 'amber'}"><i class="fas fa-brain"></i></span>
@@ -3291,7 +3608,7 @@
         const cf = buildOptionsConfluence(mp, hist);
         const tc = cf.tech;
         return `
-          <div class="card" style="margin-bottom:16px;border-color:${cf.bias === 'CE' ? 'rgba(var(--win-rgb),.45)' : cf.bias === 'PE' ? 'rgba(var(--loss-rgb),.45)' : 'rgba(var(--amber-rgb),.42)'}">
+          <div id="mpConfl" class="card" style="margin-bottom:16px;border-color:${cf.bias === 'CE' ? 'rgba(var(--win-rgb),.45)' : cf.bias === 'PE' ? 'rgba(var(--loss-rgb),.45)' : 'rgba(var(--amber-rgb),.42)'}">
             <div class="sec-h" style="margin-top:0">
               <h2><i class="fas fa-crosshairs ${cf.bias === 'CE' ? 'txt-win' : cf.bias === 'PE' ? 'txt-loss' : 'txt-amber'}"></i> Live CE / PE Confluence &amp; Strike Board</h2>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -3323,7 +3640,8 @@
                     <div><span>Target 1 (1:1.5)</span><b class="tabular txt-win">₹${pk.t1}</b></div>
                     <div><span>Target 2 (1:2.5)</span><b class="tabular txt-win">₹${pk.t2}</b></div>
                   </div>
-                  <div class="txt-dim" style="font-size:.67rem;margin-top:6px">Max lots for daily risk cap: <b>${pk.maxLots} lot${pk.maxLots === 1 ? '' : 's'}</b> (${pk.maxLots * pk.lot} qty) · OI Δ: ${fmtOI(pk.oiChg)}</div>
+                  <div class="txt-dim" style="font-size:.67rem;margin:6px 0">Max lots for daily risk cap: <b>${pk.maxLots} lot${pk.maxLots === 1 ? '' : 's'}</b> (${pk.maxLots * pk.lot} qty) · OI Δ: ${fmtOI(pk.oiChg)}</div>
+                  <button type="button" class="btn sm" style="width:100%;justify-content:center" onclick="TK.prefillSuggestedTrade('${esc(mp.underlying)}',${pk.strike},'${pk.type}',${pk.entry},${pk.lot},${pk.sl},${pk.t1})"><i class="fas fa-plus"></i> Log This Setup</button>
                 </div>`).join('')}
               </div>
             ` : ''}
@@ -3334,7 +3652,7 @@
       })() : ''}
 
       ${oc && oc.chain && oc.chain.length ? `
-        <div class="grid-2" style="margin-bottom:16px">
+        <div id="mpCharts" class="grid-2" style="margin-bottom:16px">
           <div class="card">
             <div class="sec-h" style="margin-top:0"><h2>OI Build-Up Profile (ATM ± 8)</h2><span class="tag amber">SPOT &amp; MP Lines</span></div>
             <div class="chart-box sm"><canvas id="oiWallChart"></canvas></div>
@@ -3381,7 +3699,24 @@
         <div class="ins-item"><span class="ico sm sky"><i class="fas fa-clock"></i></span><div><b>Background 15-Min Recording (Optional)</b><span>In Apps Script editor, run <code>setupPcr15MinTrigger()</code> once to log NIFTY PCR every 15 min (Mon–Fri 09:15–15:35 IST) even while your browser is closed!</span></div></div>
       </div>
 
-      <div class="card" style="margin-bottom:16px">
+      <div class="grid-2" style="margin-bottom:16px">
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Today vs Previous Day PCR</h2><span class="tag">${(function(){var md=getMultiDayPcrData(ui.market.underlying);return md.prevDay?md.prevDay.date:md.totalSavedDays+' day(s)';})()}</span></div>
+          ${(function(){var md=getMultiDayPcrData(ui.market.underlying);return md.prevDay && hist.length ? `<div class="chart-box sm"><canvas id="pcrCompareChart"></canvas></div>` : `<div class="empty" style="padding:20px"><p>Collects automatically across trading days — once 2+ days are saved, today’s PCR curve overlays directly over yesterday’s.</p></div>`;})()}
+        </div>
+        <div class="card">
+          <div class="sec-h" style="margin-top:0"><h2>Your P&amp;L by PCR Regime</h2><span class="tag">Personal Backtest</span></div>
+          ${(function(){
+            const md = getMultiDayPcrData(ui.market.underlying);
+            const rows = [md.buckets.bull, md.buckets.chop, md.buckets.bear];
+            const any = rows.some(r => r.days > 0);
+            if (!any) return `<div class="empty" style="padding:20px"><p>As you log trades alongside saved PCR days, this shows exactly how you perform on <b>Bullish</b>, <b>Chop</b>, and <b>Bearish</b> PCR days.</p></div>`;
+            return rows.map(r => `<div class="row-item" style="padding:9px 11px"><div class="ri-m"><b>${r.label}</b><small>${r.days} day(s) · ${r.trades} trade(s)</small></div><b class="tabular ${r.days ? (r.net >= 0 ? 'txt-win' : 'txt-loss') : 'txt-dim'}">${r.days ? fmtINR(r.net, true) : '—'}</b></div>`).join('');
+          })()}
+        </div>
+      </div>
+
+      <div id="mpLog" class="card" style="margin-bottom:16px">
         <div class="sec-h" style="margin-top:0"><h2>15-Minute PCR &amp; Volume Log</h2><span class="txt-dim" style="font-size:.72rem">Compares every 15m slot vs previous PCR &amp; option volume</span></div>
         ${hist.length ? `<div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Time</th><th style="text-align:right">Spot</th><th style="text-align:right">PCR (OI)</th><th style="text-align:right">Δ PCR (15m)</th><th style="text-align:right">PCR (Vol)</th><th style="text-align:right">Δ CE / PE Vol</th><th style="text-align:right">Net OI Flow</th><th>Signal</th></tr></thead>
@@ -3408,7 +3743,7 @@
         </table></div>` : `<div class="empty" style="padding:20px"><p>No 15-min PCR readings saved today yet. Click <b>Fetch Live Pulse</b> to log your first slot.</p></div>`}
       </div>
 
-      ${oc && oc.chain && oc.chain.length ? `<div class="card">
+      ${oc && oc.chain && oc.chain.length ? `<div id="mpChain" class="card">
         <div class="sec-h" style="margin-top:0"><h2>ATM ± 8 Option Chain (OI Walls)</h2><span class="tag amber">ATM ${oc.atmStrike}</span></div>
         ${(function () {
           const maxOi = Math.max(1, ...oc.chain.map(r => Math.max(r.ce.oi || 0, r.pe.oi || 0)));
@@ -3433,6 +3768,8 @@
       </div>` : ''}`;
     if (hist.length) drawPcrChart(hist);
     drawPulseTerminalCharts(mp, hist);
+    const _md = getMultiDayPcrData(ui.market.underlying);
+    if (_md.prevDay && hist.length) drawPcrCompareChart(hist, _md.prevDay);
   }
 
   /* ===================== INDEX MOVERS: NIFTY 50 & BANKNIFTY PULLERS / DRAGGERS ===================== */
@@ -3457,12 +3794,13 @@
       saveMvCache(idx, res);
       recordMvTrend(idx, res);
       recordHwSnapshot(idx, res);
+      updateLiveDocTitle();
       if (!silent) {
         const fl = detectHeavyweightFlips(idx, res);
         const fB = fl ? fl.rows.filter(r => r.status === 'FLIP_BULL').map(r => r.symbol) : [];
         const fR = fl ? fl.rows.filter(r => r.status === 'FLIP_BEAR').map(r => r.symbol) : [];
-        if (fB.length) toast(`Flip Alert ↑: ${fB.join(', ')} turned BEAR → BULL!`, 'win');
-        else if (fR.length) toast(`Flip Alert ↓: ${fR.join(', ')} turned BULL → BEAR!`, 'loss');
+        if (fB.length) { playDeskChime('bull'); toast(`Flip Alert ↑: ${fB.join(', ')} turned BEAR → BULL!`, 'win'); }
+        else if (fR.length) { playDeskChime('bear'); toast(`Flip Alert ↓: ${fR.join(', ')} turned BULL → BEAR!`, 'loss'); }
         else toast(`${idx === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY 50'} movers updated!`, 'win');
       }
       return true;
@@ -3640,11 +3978,21 @@
             <button type="button" class="chip ${ui.movers.mode === 'nse' ? 'active' : ''}" onclick="TK.setMoversMode('nse')">Sync NSE Wts</button>
           </div>
           <label class="toggle-row" style="margin:0;padding:6px 10px"><input type="checkbox" ${ui.movers.auto2m ? 'checked' : ''} onchange="TK.toggleMoversAuto(this.checked)"><span>Auto 2m</span></label>
+          <button type="button" class="icon-btn" title="Toggle audio chime on Bear→Bull / Bull→Bear flips" onclick="TK.toggleDeskSound()"><i class="fas ${(function(){try{return localStorage.getItem('tk_desk_sound')==='1'?'fa-bell txt-amber':'fa-bell-slash';}catch(e){return 'fa-bell-slash';}})()}"></i></button>
           <button type="button" class="btn prim" onclick="TK.fetchIndexMovers(false)" ${ui.movers.loading ? 'disabled' : ''}><i class="fas fa-arrows-rotate ${ui.movers.loading ? 'fa-spin' : ''}"></i> ${ui.movers.loading ? 'Fetching…' : 'Fetch Live Movers'}</button>
         </div>
       </div>
 
       ${renderTermStrip(idx)}
+      <div class="sec-jump">
+        <button type="button" onclick="TK.jumpToSec('mvPd')">Pullers / Draggers</button>
+        <button type="button" onclick="TK.jumpToSec('mvCalc')">Breakout Calc</button>
+        <button type="button" onclick="TK.jumpToSec('mvVol')">Volume Flow</button>
+        <button type="button" onclick="TK.jumpToSec('mvFlip')">Flip Radar</button>
+        <button type="button" onclick="TK.jumpToSec('mvCharts')">Charts</button>
+        <button type="button" onclick="TK.jumpToSec('mvNews')">News</button>
+        <button type="button" onclick="TK.openHotkeysModal()" title="Keyboard shortcuts"><i class="fas fa-keyboard"></i></button>
+      </div>
       ${ui.movers.err ? `<div class="breaker" style="margin-bottom:14px"><i class="fas fa-triangle-exclamation txt-loss"></i><div><b>Movers Error</b><span>${esc(ui.movers.err)}</span></div></div>` : ''}
       ${!mv ? `<div class="card"><div class="empty" style="padding:28px"><i class="fas fa-scale-balanced txt-sky"></i><h3>No ${label} snapshot fetched yet</h3><p>Click <b>Fetch Live Movers</b> to load all ${idx === 'BANKNIFTY' ? '12 BANKNIFTY' : '50 NIFTY 50'} stocks directly from <b>Kotak Neo API</b> — live price, volume pressure, buy/sell signal &amp; point contribution.<br><span class="txt-dim" style="font-size:.73rem">Auto-resolves all tokens from Kotak's <code>nse_cm</code> scrip master (cached 7 days). Needs <b>app-script.gs v19</b>.</span></p><button type="button" class="btn prim" style="margin-top:12px" onclick="TK.fetchIndexMovers(false)"><i class="fas fa-bolt"></i> Fetch Live Movers</button></div></div>` : `
         <div class="sig-item ${mv.verdict.cls === 'win' ? 'ok' : mv.verdict.cls === 'loss' ? 'stop' : 'warn'}" style="margin-bottom:14px">
@@ -3695,10 +4043,10 @@
                 </table>
               </div>
             </div>`;
-          return `<div class="pd-compare">${renderSide(pullAll, true)}${renderSide(dragAll, false)}</div>`;
+          return `<div id="mvPd" class="pd-compare">${renderSide(pullAll, true)}${renderSide(dragAll, false)}</div>`;
         })()}
 
-        ${vf ? `<div class="card vol-card ${vf.cls}" style="margin-bottom:16px">
+        ${vf ? `<div id="mvVol" class="card vol-card ${vf.cls}" style="margin-bottom:16px">
           <div class="sec-h" style="margin-top:0;margin-bottom:10px">
             <h2><i class="fas fa-chart-column ${vf.cls === 'win' ? 'txt-win' : vf.cls === 'loss' ? 'txt-loss' : 'txt-amber'}"></i> Buying vs Selling Volume Flow</h2>
             <span class="tag ${vf.cls}">${esc(vf.label)}</span>
@@ -3724,7 +4072,7 @@
         <div class="sec-h" style="margin-top:4px"><h2>Top 5 Heavyweights <span class="sub">Watch these first before buying CE/PE</span></h2></div>
         <div class="mv-hw-grid">${mv.heavyweights.map(h => `<div class="mv-hw ${h.pts >= 0 ? 'up' : 'dn'}" style="cursor:pointer" title="Click for live ${esc(h.symbol)} news &amp; results" onclick="TK.openStockNewsModal('${esc(h.symbol)}')"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(h.symbol)}</b><span class="tag" style="font-size:.58rem">${h.weight.toFixed(1)}% wt</span></div><div class="tabular ${h.pts >= 0 ? 'txt-win' : 'txt-loss'}" style="font-size:1.18rem;font-weight:800;margin:4px 0">${h.pts >= 0 ? '+' : ''}${h.pts.toFixed(1)} pts</div><div class="txt-dim tabular" style="font-size:.71rem">₹${h.ltp.toLocaleString('en-IN')} · <b class="${h.pChange >= 0 ? 'txt-win' : 'txt-loss'}">${h.pChange >= 0 ? '+' : ''}${h.pChange.toFixed(2)}%</b></div></div>`).join('')}</div>
 
-        ${hwFlips ? `<div class="card flip-card ${hwFlips.biasCls}" style="margin-bottom:16px">
+        ${hwFlips ? `<div id="mvFlip" class="card flip-card ${hwFlips.biasCls}" style="margin-bottom:16px">
           <div class="sec-h" style="margin-top:0;margin-bottom:8px">
             <h2><i class="fas fa-right-left ${hwFlips.biasCls === 'win' ? 'txt-win' : hwFlips.biasCls === 'loss' ? 'txt-loss' : 'txt-amber'}"></i> Top 10 Heavyweight Flip Radar <span class="sub">Early Bear→Bull &amp; Bull→Bear reversals</span></h2>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -3747,7 +4095,7 @@
           </table></div>
         </div>` : ''}
 
-        <div class="grid-2" style="margin-bottom:16px">
+        <div id="mvCharts" class="grid-2" style="margin-bottom:16px">
           <div class="card">
             <div class="sec-h" style="margin-top:0"><h2>Pullers vs Draggers (Points)</h2><span class="tag">Top 14 Movers</span></div>
             <div class="chart-box md"><canvas id="mvPtsChart"></canvas></div>
@@ -3773,7 +4121,7 @@
         ${(function () {
           const hwOpts = mv.stocks.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0));
           const selSym = ui.movers.calcSym || (hwOpts[0] && hwOpts[0].symbol) || '';
-          return `<div class="card" style="margin-bottom:16px">
+          return `<div id="mvCalc" class="card" style="margin-bottom:16px">
             <div class="sec-h" style="margin-top:0;margin-bottom:10px">
               <h2><i class="fas fa-calculator txt-amber"></i> Breakout Move Calculator <span class="sub">Estimate ${label} point impact if a heavyweight moves</span></h2>
               <span class="tag">${label} Live: ₹${mv.spot.ltp.toLocaleString('en-IN')}</span>
@@ -3811,7 +4159,7 @@
         </div>
       `}
 
-      <div class="card" style="margin-top:16px">
+      <div id="mvNews" class="card" style="margin-top:16px">
         ${(function () {
           const nd = ui.movers.newsData;
           const nf = ui.movers.newsFilter || 'all';
@@ -5627,6 +5975,29 @@
       if (pct != null && pct !== '') ui.movers.calcPct = Number(pct);
       calcBreakoutPreview();
     },
+    jumpToSec,
+    openHotkeysModal,
+    fetchGlobalCues,
+    openTradeGateModal,
+    toggleDeskSound: () => {
+      let on = false;
+      try { on = localStorage.getItem('tk_desk_sound') !== '1'; localStorage.setItem('tk_desk_sound', on ? '1' : '0'); } catch (e) {}
+      if (on) playDeskChime('bull');
+      toast(on ? 'Flip alert chime ON!' : 'Flip alert chime OFF', 'xp');
+      if (ui.view === 'movers') renderIndexMovers(document.getElementById('viewRoot'));
+    },
+    prefillSuggestedTrade: (underlying, strike, type, entry, lot, sl, t1) => {
+      openTradeModal(null, localDay());
+      setTimeout(() => {
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        set('tm_sym', `${underlying} ${strike} ${type}`);
+        set('tm_opt', type);
+        set('tm_side', 'BUY');
+        set('tm_entry', entry);
+        set('tm_qty', lot);
+        set('tm_note', `Desk setup: Est. Entry ₹${entry} | SL ₹${sl} (-25%) | T1 ₹${t1}`);
+      }, 40);
+    },
     setMoversMode: m => { ui.movers.mode = m === 'nse' ? 'nse' : 'fast'; renderIndexMovers(document.getElementById('viewRoot')); fetchIndexMovers(false); },
     setMoversSort: s => { ui.movers.sort = s; renderIndexMovers(document.getElementById('viewRoot')); },
     setMoversQ: q => { ui.movers.q = q; renderIndexMovers(document.getElementById('viewRoot')); },
@@ -5940,7 +6311,29 @@
     }
   }, 60 * 1000);
 
+  // Bloomberg-style desk keyboard shortcuts (ignored when typing in inputs)
+  window.addEventListener('keydown', e => {
+    const tag = (e.target && e.target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key;
+    if (k === '1') nav('home');
+    else if (k === '2') nav('market');
+    else if (k === '3') nav('movers');
+    else if (k === '4') nav('calendar');
+    else if (k === '5') nav('analytics');
+    else if (k === 'r' || k === 'R') {
+      if (ui.view === 'market') fetchMarketPulse(false);
+      else if (ui.view === 'movers') fetchIndexMovers(false);
+    } else if (k === 'n' || k === 'N') openTradeModal();
+    else if (k === 'g' || k === 'G') openTradeGateModal();
+    else if (k === 'c' || k === 'C') openCalcModal();
+    else if (k === 't' || k === 'T') toggleTheme();
+    else if (k === '?') openHotkeysModal();
+  });
+
   if (state.theme === 'light') document.body.classList.add('light');
+  updateLiveDocTitle();
   const _initRoute = getRouteFromHash();
   if (_initRoute.view === 'market' && _initRoute.sub) ui.market.underlying = _initRoute.sub;
   if (_initRoute.view === 'movers' && _initRoute.sub) ui.movers.index = _initRoute.sub;
