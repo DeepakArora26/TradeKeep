@@ -432,10 +432,11 @@
     st.paper.open = Array.isArray(st.paper.open) ? st.paper.open : [];
     st.paper.closed = Array.isArray(st.paper.closed) ? st.paper.closed : [];
     if (!st.bots || typeof st.bots !== 'object') {
-      st.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true }, open: {}, closed: [] };
+      st.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true }, open: {}, closed: [] };
     }
     st.bots.capital = Number(st.bots.capital) > 0 ? Number(st.bots.capital) : 50000;
-    st.bots.enabled = st.bots.enabled && typeof st.bots.enabled === 'object' ? st.bots.enabled : { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true };
+    st.bots.enabled = st.bots.enabled && typeof st.bots.enabled === 'object' ? st.bots.enabled : { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true };
+    if (st.bots.enabled.smc_sniper == null) st.bots.enabled.smc_sniper = true;
     st.bots.open = st.bots.open && typeof st.bots.open === 'object' ? st.bots.open : {};
     st.bots.closed = Array.isArray(st.bots.closed) ? st.bots.closed : [];
     if (!st.holidaysMeta || typeof st.holidaysMeta !== 'object') {
@@ -3552,6 +3553,135 @@
     });
   }
 
+  /* ===================== PRO 15m SMC SNIPER ENGINE (TRAPS, FVG, OB, BOS & NEXT-DAY PLAN) ===================== */
+  function getNextTradingDayIso(fromIso) {
+    let d = new Date((fromIso || localDay()) + 'T12:00:00');
+    for (let i = 0; i < 10; i++) {
+      d = new Date(d.getTime() + 86400000);
+      const iso = localDay(d);
+      if (d.getDay() !== 0 && d.getDay() !== 6 && !isHoliday(iso)) return iso;
+    }
+    return localDay(d);
+  }
+  function analyzeSmc15m(mp) {
+    const tech = mp && mp.technicals;
+    const candles = tech && Array.isArray(tech.recentCandles) ? tech.recentCandles : [];
+    const fvgs = (tech && tech.fvgs) || { bull: [], bear: [], activeHit: null };
+    if (candles.length < 5) return null;
+    const spot = (mp.spot && mp.spot.ltp) || candles[candles.length - 1].c;
+    const pdh = tech.pdh || null;
+    const pdl = tech.pdl || null;
+    const pdc = tech.pdc || null;
+
+    // 1) Local 3-bar swing highs (BSL) & swing lows (SSL)
+    const swingHighs = [], swingLows = [];
+    for (let i = 1; i < candles.length - 1; i++) {
+      if (candles[i].h > candles[i - 1].h && candles[i].h >= candles[i + 1].h) swingHighs.push({ idx: i, price: candles[i].h, ts: candles[i].ts || '' });
+      if (candles[i].l < candles[i - 1].l && candles[i].l <= candles[i + 1].l) swingLows.push({ idx: i, price: candles[i].l, ts: candles[i].ts || '' });
+    }
+    const lastSH = swingHighs.length ? swingHighs[swingHighs.length - 1] : null;
+    const lastSL = swingLows.length ? swingLows[swingLows.length - 1] : null;
+
+    // 2) Bull Traps (sweep above BSL/PDH then close back below) & Bear Traps (sweep below SSL/PDL then close back above)
+    const traps = [];
+    const bslLevels = [];
+    if (pdh) bslLevels.push({ name: 'PDH', price: pdh });
+    swingHighs.slice(-3).forEach(s => bslLevels.push({ name: 'SwingH', price: s.price, idx: s.idx }));
+    const sslLevels = [];
+    if (pdl) sslLevels.push({ name: 'PDL', price: pdl });
+    swingLows.slice(-3).forEach(s => sslLevels.push({ name: 'SwingL', price: s.price, idx: s.idx }));
+
+    const scanStart = Math.max(2, candles.length - 14);
+    for (let i = scanStart; i < candles.length; i++) {
+      const c = candles[i];
+      for (const lv of bslLevels) {
+        if (lv.idx != null && lv.idx >= i - 1) continue;
+        if (c.h > lv.price + 2 && c.c < lv.price - 1) {
+          traps.push({ type: 'BULL_TRAP', idx: i, ts: c.ts || '', price: c.h, level: lv.price, levelName: lv.name, note: `Swept ${lv.name} (${Math.round(lv.price)}) to ${Math.round(c.h)} & closed back below → Smart Money Selling (PE)!` });
+          break;
+        }
+      }
+      for (const lv of sslLevels) {
+        if (lv.idx != null && lv.idx >= i - 1) continue;
+        if (c.l < lv.price - 2 && c.c > lv.price + 1) {
+          traps.push({ type: 'BEAR_TRAP', idx: i, ts: c.ts || '', price: c.l, level: lv.price, levelName: lv.name, note: `Swept ${lv.name} (${Math.round(lv.price)}) to ${Math.round(c.l)} & reclaimed above → Smart Money Buying (CE)!` });
+          break;
+        }
+      }
+    }
+    const latestTrap = traps.length ? traps[traps.length - 1] : null;
+    const recentTrapFresh = latestTrap && latestTrap.idx >= candles.length - 5;
+
+    // 3) Order Blocks (last opposite candle before FVG displacement)
+    let bullOB = null, bearOB = null;
+    for (let i = candles.length - 2; i >= 2; i--) {
+      const c0 = candles[i - 2], c1 = candles[i - 1], c2 = candles[i];
+      if (!bullOB && c2.l > c0.h && (c2.l - c0.h) >= 6 && c0.c < c0.o && c1.c > c1.o) {
+        bullOB = { type: 'BULL_OB', low: round2(c0.l), high: round2(c0.h), ts: c0.ts || '' };
+      }
+      if (!bearOB && c2.h < c0.l && (c0.l - c2.h) >= 6 && c0.c > c0.o && c1.c < c1.o) {
+        bearOB = { type: 'BEAR_OB', low: round2(c0.l), high: round2(c0.h), ts: c0.ts || '' };
+      }
+      if (bullOB && bearOB) break;
+    }
+
+    // 4) Market Structure Shift (BOS / CHoCH)
+    const lastC = candles[candles.length - 1];
+    let structure = 'RANGE';
+    if (lastSH && lastC.c > lastSH.price && lastSH.idx < candles.length - 1) structure = 'BULLISH_BOS';
+    else if (lastSL && lastC.c < lastSL.price && lastSL.idx < candles.length - 1) structure = 'BEARISH_BOS';
+
+    // 5) Next-Day Sniper Trade Plan (BOTH CE & PE exact levels!)
+    const nearBullFvg = (fvgs.bull && fvgs.bull[0]) || null;
+    const nearBearFvg = (fvgs.bear && fvgs.bear[0]) || null;
+    const ceZone = nearBullFvg ? { low: nearBullFvg.low, high: nearBullFvg.high, src: `Bull FVG (${nearBullFvg.status})` }
+      : bullOB ? { low: bullOB.low, high: bullOB.high, src: 'Bull Order Block' }
+      : pdl ? { low: round2(pdl - 12), high: round2(pdl + 12), src: 'PDL Bear-Trap Sweep Zone' }
+      : { low: round2(spot - 60), high: round2(spot - 30), src: 'Intraday Demand' };
+    const ceSl = round2(ceZone.low - 10);
+    const ceT1 = round2(Math.max(spot + 45, (pdh && pdh > ceZone.high + 25) ? pdh : (lastSH ? lastSH.price : ceZone.high + 70)));
+    const ceT2 = round2(ceT1 + Math.max(45, (ceT1 - ceZone.high) * 0.6));
+
+    const peZone = nearBearFvg ? { low: nearBearFvg.low, high: nearBearFvg.high, src: `Bear FVG (${nearBearFvg.status})` }
+      : bearOB ? { low: bearOB.low, high: bearOB.high, src: 'Bear Order Block' }
+      : pdh ? { low: round2(pdh - 12), high: round2(pdh + 12), src: 'PDH Bull-Trap Sweep Zone' }
+      : { low: round2(spot + 30), high: round2(spot + 60), src: 'Intraday Supply' };
+    const peSl = round2(peZone.high + 10);
+    const peT1 = round2(Math.min(spot - 45, (pdl && pdl < peZone.low - 25) ? pdl : (lastSL ? lastSL.price : peZone.low - 70)));
+    const peT2 = round2(peT1 - Math.max(45, (peZone.low - peT1) * 0.6));
+
+    // Overall SMC Bias & Active Sniper Signal
+    let bias = 'WAIT', biasCls = 'amber', headline = 'Wait Inside Range — Let Liquidity Sweep First';
+    let sniperSignal = null;
+    if (recentTrapFresh && latestTrap.type === 'BEAR_TRAP') {
+      bias = 'CE'; biasCls = 'win'; headline = `BEAR TRAP Reclaim (${latestTrap.levelName}) — Sniper CE Setup!`;
+      sniperSignal = { side: 'CE', why: latestTrap.note };
+    } else if (recentTrapFresh && latestTrap.type === 'BULL_TRAP') {
+      bias = 'PE'; biasCls = 'loss'; headline = `BULL TRAP Reject (${latestTrap.levelName}) — Sniper PE Setup!`;
+      sniperSignal = { side: 'PE', why: latestTrap.note };
+    } else if (fvgs.activeHit) {
+      if (fvgs.activeHit.type === 'BULL' && structure !== 'BEARISH_BOS') {
+        bias = 'CE'; biasCls = 'win'; headline = 'Price Retesting Bullish FVG — Sniper CE Pullback!';
+        sniperSignal = { side: 'CE', why: fvgs.activeHit.note };
+      } else if (fvgs.activeHit.type === 'BEAR' && structure !== 'BULLISH_BOS') {
+        bias = 'PE'; biasCls = 'loss'; headline = 'Price Retesting Bearish FVG — Sniper PE Rejection!';
+        sniperSignal = { side: 'PE', why: fvgs.activeHit.note };
+      }
+    } else if (structure === 'BULLISH_BOS') {
+      bias = 'CE'; biasCls = 'win'; headline = 'Bullish BOS — Wait for Pullback to Bull FVG / OB for CE';
+    } else if (structure === 'BEARISH_BOS') {
+      bias = 'PE'; biasCls = 'loss'; headline = 'Bearish BOS — Wait for Pullback to Bear FVG / OB for PE';
+    }
+
+    return {
+      spot, pdh, pdl, pdc, structure, bullOB, bearOB, traps: traps.slice(-6), latestTrap,
+      lastSH, lastSL, bias, biasCls, headline, sniperSignal,
+      nextDay: getNextTradingDayIso(mp.date || localDay()),
+      cePlan: { zone: ceZone, sl: ceSl, t1: ceT1, t2: ceT2 },
+      pePlan: { zone: peZone, sl: peSl, t1: peT1, t2: peT2 }
+    };
+  }
+
   function drawFvgCandleCanvas(mp) {
     const cv = document.getElementById('fvgCandleCanvas');
     const tech = mp && mp.technicals;
@@ -3560,18 +3690,21 @@
     if (!cv || !candles.length || typeof cv.getContext !== 'function') return;
     const ctx = cv.getContext('2d');
     if (!ctx || !ctx.fillRect) return;
+    const smc = analyzeSmc15m(mp);
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
     const W = Math.max(320, cv.clientWidth || 680);
-    const H = 250;
+    const H = 285;
     cv.width = W * dpr; cv.height = H * dpr;
     ctx.scale && ctx.scale(dpr, dpr);
     const isLight = document.body.classList.contains('light');
-    const padL = 10, padR = 56, padT = 18, padB = 24;
+    const padL = 10, padR = 64, padT = 20, padB = 24;
     let minP = Infinity, maxP = -Infinity;
     candles.forEach(c => { if (c.l < minP) minP = c.l; if (c.h > maxP) maxP = c.h; });
     (fvgs.bull || []).concat(fvgs.bear || []).forEach(z => { if (z.low < minP && z.low > minP * 0.96) minP = z.low; if (z.high > maxP && z.high < maxP * 1.04) maxP = z.high; });
+    if (smc && smc.pdh && smc.pdh < maxP * 1.02 && smc.pdh > minP * 0.98) { maxP = Math.max(maxP, smc.pdh); }
+    if (smc && smc.pdl && smc.pdl > minP * 0.98 && smc.pdl < maxP * 1.02) { minP = Math.min(minP, smc.pdl); }
     const span = Math.max(10, maxP - minP);
-    minP -= span * 0.06; maxP += span * 0.06;
+    minP -= span * 0.08; maxP += span * 0.08;
     const toY = p => padT + ((maxP - p) / (maxP - minP)) * (H - padT - padB);
     const cw = (W - padL - padR) / candles.length;
 
@@ -3585,6 +3718,17 @@
       const y = toY(p);
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
       ctx.fillText(String(Math.round(p)), W - padR + 5, y + 3);
+    }
+    // Order Block faint outlines (SMC)
+    if (smc && smc.bullOB && smc.bullOB.high >= minP && smc.bullOB.low <= maxP) {
+      const y1 = toY(smc.bullOB.high), y2 = toY(smc.bullOB.low);
+      ctx.strokeStyle = 'rgba(6,182,212,.5)'; ctx.setLineDash([2, 2]);
+      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1)); ctx.setLineDash([]);
+    }
+    if (smc && smc.bearOB && smc.bearOB.high >= minP && smc.bearOB.low <= maxP) {
+      const y1 = toY(smc.bearOB.high), y2 = toY(smc.bearOB.low);
+      ctx.strokeStyle = 'rgba(168,85,247,.5)'; ctx.setLineDash([2, 2]);
+      ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1)); ctx.setLineDash([]);
     }
     // Shaded FVG zones extending right
     (fvgs.bull || []).forEach(z => {
@@ -3601,6 +3745,20 @@
       ctx.strokeStyle = 'rgba(239,68,68,.55)';
       ctx.strokeRect(padL, y1, W - padL - padR, Math.max(3, y2 - y1));
     });
+    // PDH (BSL) & PDL (SSL) Liquidity lines
+    const drawLvl = (price, lbl, col) => {
+      if (!price || price < minP || price > maxP) return;
+      const y = toY(price);
+      ctx.strokeStyle = col; ctx.setLineDash([5, 3]); ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = col; ctx.font = '700 9px Inter, sans-serif';
+      ctx.fillText(lbl, padL + 4, Math.max(11, y - 3));
+    };
+    if (smc) {
+      drawLvl(smc.pdh, `PDH/BSL ${Math.round(smc.pdh || 0)}`, '#f87171');
+      drawLvl(smc.pdl, `PDL/SSL ${Math.round(smc.pdl || 0)}`, '#34d399');
+    }
     // Candlesticks
     candles.forEach((c, i) => {
       const x = padL + i * cw + cw * 0.5;
@@ -3614,14 +3772,29 @@
       ctx.fillRect(x - bw / 2, top, bw, Math.max(1.5, bot - top));
       if (i % Math.max(1, Math.floor(candles.length / 6)) === 0) {
         ctx.fillStyle = isLight ? '#64748b' : '#7b879e';
+        ctx.font = '10px Inter, sans-serif';
         ctx.fillText(c.ts || '', x - 12, H - 7);
       }
     });
+    // Trap markers (BT = Bull Trap ▼, BR = Bear Trap ▲)
+    if (smc && smc.traps) {
+      smc.traps.forEach(tr => {
+        const x = padL + tr.idx * cw + cw * 0.5;
+        ctx.font = '800 9px Inter, sans-serif';
+        if (tr.type === 'BULL_TRAP') {
+          ctx.fillStyle = '#ef4444';
+          ctx.fillText('BT▼', x - 10, Math.max(11, toY(tr.price) - 5));
+        } else {
+          ctx.fillStyle = '#10b981';
+          ctx.fillText('BR▲', x - 10, Math.min(H - 22, toY(tr.price) + 12));
+        }
+      });
+    }
     // Live Spot line
     const sp = mp.spot && mp.spot.ltp;
     if (sp && sp >= minP && sp <= maxP) {
       const sy = toY(sp);
-      ctx.strokeStyle = '#f59e0b'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.3;
+      ctx.strokeStyle = '#f59e0b'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.4;
       ctx.beginPath(); ctx.moveTo(padL, sy); ctx.lineTo(W - padR, sy); ctx.stroke();
       ctx.setLineDash([]);
     }
@@ -3844,7 +4017,44 @@
           </div>
           ${tech && tech.recentCandles && tech.recentCandles.length ? `
             ${fv && fv.activeHit ? `<div class="sig-item ${fv.activeHit.type === 'BULL' ? 'ok' : 'stop'}" style="margin-bottom:10px"><i class="fas fa-crosshairs"></i><div><b>${fv.activeHit.type === 'BULL' ? 'Bullish FVG Retest — Watch CE Bounce!' : 'Bearish FVG Retest — Watch PE Rejection!'}</b><span>${esc(fv.activeHit.note)}</span></div></div>` : ''}
-            <canvas id="fvgCandleCanvas" style="width:100%;height:250px;display:block;border-radius:10px;background:var(--chip);margin-bottom:10px"></canvas>
+            <canvas id="fvgCandleCanvas" style="width:100%;height:285px;display:block;border-radius:10px;background:var(--chip);margin-bottom:10px"></canvas>
+            ${(function () {
+              const smc = analyzeSmc15m(mp);
+              if (!smc) return '';
+              return `<div class="smc-plan-box">
+                <div class="pm-head" style="margin-bottom:8px">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span class="tag ${smc.biasCls}">${esc(smc.structure.replace('_', ' '))}</span>
+                    <b style="font-size:.86rem">${esc(smc.headline)}</b>
+                  </div>
+                  <button type="button" class="btn sm prim" onclick="TK.copySmcToNextDayPlan()"><i class="fas fa-compass"></i> Save to ${esc(smc.nextDay)} Plan</button>
+                </div>
+                <div class="grid-2" style="gap:10px">
+                  <div class="pick-card ce" style="padding:10px">
+                    <b class="txt-win" style="font-size:.8rem">Next-Day CE Sniper Plan (Bullish)</b>
+                    <div class="pick-rows" style="margin-top:6px">
+                      <div><span>Entry Zone</span><b class="tabular">${smc.cePlan.zone.low}–${smc.cePlan.zone.high}</b></div>
+                      <div><span>Spot SL</span><b class="tabular txt-loss">${smc.cePlan.sl}</b></div>
+                      <div><span>TP1 (BSL)</span><b class="tabular txt-win">${smc.cePlan.t1}</b></div>
+                      <div><span>TP2 (Ext)</span><b class="tabular txt-win">${smc.cePlan.t2}</b></div>
+                    </div>
+                    <small class="txt-dim" style="margin-top:5px">${esc(smc.cePlan.zone.src)} · Wait for Bear-Trap reclaim / green wick!</small>
+                  </div>
+                  <div class="pick-card pe" style="padding:10px">
+                    <b class="txt-loss" style="font-size:.8rem">Next-Day PE Sniper Plan (Bearish)</b>
+                    <div class="pick-rows" style="margin-top:6px">
+                      <div><span>Entry Zone</span><b class="tabular">${smc.pePlan.zone.low}–${smc.pePlan.zone.high}</b></div>
+                      <div><span>Spot SL</span><b class="tabular txt-loss">${smc.pePlan.sl}</b></div>
+                      <div><span>TP1 (SSL)</span><b class="tabular txt-win">${smc.pePlan.t1}</b></div>
+                      <div><span>TP2 (Ext)</span><b class="tabular txt-win">${smc.pePlan.t2}</b></div>
+                    </div>
+                    <small class="txt-dim" style="margin-top:5px">${esc(smc.pePlan.zone.src)} · Wait for Bull-Trap reject / red wick!</small>
+                  </div>
+                </div>
+                <div class="txt-dim" style="font-size:.66rem;margin-top:8px">Chart legend: <b>Green Box</b>=Bull FVG · <b>Red Box</b>=Bear FVG · <b>BT▼</b>=Bull Trap · <b>BR▲</b>=Bear Trap · <b>PDH/PDL</b>=Liquidity · <b>Dashed Cyan/Purple</b>=Order Blocks.</div>
+                ${smc.traps.length ? `<div style="margin-top:8px;display:grid;gap:4px">${smc.traps.slice(-3).reverse().map(t => `<div style="font-size:.71rem"><span class="tag ${t.type === 'BEAR_TRAP' ? 'win' : 'loss'}" style="font-size:.55rem">${t.type === 'BEAR_TRAP' ? 'BEAR TRAP (CE)' : 'BULL TRAP (PE)'}</span> ${esc(t.note)} <small class="txt-dim">(${esc(t.ts)})</small></div>`).join('')}</div>` : ''}
+              </div>`;
+            })()}
             ${allZones.length ? `<div class="tbl-wrap"><table class="tbl">
               <thead><tr><th>Type</th><th style="text-align:right">Zone Range</th><th style="text-align:right">Gap Size</th><th>Status</th><th>Formed</th></tr></thead>
               <tbody>${allZones.map(z => `<tr>
@@ -4571,14 +4781,16 @@
     { id: 'hw_flip', name: 'Heavyweight Flip', ico: 'fa-right-left', col: 'sky', slPct: 0.20, tgtPct: 0.35, strikeMode: 'ATM', rule: 'Top 10 Bear→Bull flip (+4p swing) for CE, or Bull→Bear (-4p) for PE' },
     { id: 'vol_mom', name: 'Volume Momentum', ico: 'fa-chart-column', col: 'emerald', slPct: 0.25, tgtPct: 0.45, strikeMode: 'ATM', rule: '50-stock BUY_SIGNAL (≥58% buy turnover) for CE, SELL_SIGNAL for PE' },
     { id: 'trap_fade', name: 'Trap Reversal Fade', ico: 'fa-bolt', col: 'pink', slPct: 0.20, tgtPct: 0.50, strikeMode: 'ATM', rule: 'Buys PE on Distribution Trap / CE on Dip Absorption' },
-    { id: 'consensus', name: 'Analyst Sniper', ico: 'fa-crosshairs', col: 'accent', slPct: 0.25, tgtPct: 0.60, strikeMode: 'ITM1', rule: 'High-conviction only: Analyst Ticket Conf ≥ 60 & range < 85% spent' }
+    { id: 'consensus', name: 'Analyst Sniper', ico: 'fa-crosshairs', col: 'accent', slPct: 0.25, tgtPct: 0.60, strikeMode: 'ITM1', rule: 'High-conviction only: Analyst Ticket Conf ≥ 60 & range < 85% spent' },
+    { id: 'smc_sniper', name: 'SMC Trap+FVG Sniper', ico: 'fa-bolt-lightning', col: 'win', slPct: 0.20, tgtPct: 0.65, strikeMode: 'ITM1', rule: '15m Bull/Bear Trap sweep + FVG retest + BOS confirmation (high R:R)' }
   ];
   function ensureBotsState() {
     if (!state.bots || typeof state.bots !== 'object') {
-      state.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true }, open: {}, closed: [] };
+      state.bots = { capital: 50000, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true }, open: {}, closed: [] };
     }
     state.bots.capital = Number(state.bots.capital) > 0 ? Number(state.bots.capital) : 50000;
     state.bots.enabled = state.bots.enabled || {};
+    if (state.bots.enabled.smc_sniper == null) state.bots.enabled.smc_sniper = true;
     state.bots.open = state.bots.open || {};
     state.bots.closed = Array.isArray(state.bots.closed) ? state.bots.closed : [];
     return state.bots;
@@ -4631,6 +4843,9 @@
       if (ticket && (ticket.action === 'CE' || ticket.action === 'PE') && ticket.conf >= 60 && (ticket.rangeUsed || 0) < 85) {
         return { side: ticket.action, why: `${ticket.setup} (Conf ${ticket.conf}/100)` };
       }
+    } else if (botId === 'smc_sniper') {
+      const smc = analyzeSmc15m(mp);
+      if (smc && smc.sniperSignal) return smc.sniperSignal;
     }
     return null;
   }
@@ -4713,6 +4928,7 @@
         else if (def.id === 'vol_mom') reasons[def.id] = !vfNow ? 'No Volume Flow data (fetch Index Movers)' : `Volume ${vfNow.signal} (${vfNow.buyPressurePct}% buy, need ≥58% directional)`;
         else if (def.id === 'trap_fade') reasons[def.id] = 'No Bearish Trap / Distribution / Absorption right now';
         else if (def.id === 'consensus') reasons[def.id] = !ticket ? 'No Analyst Ticket data' : `Ticket ${ticket.action} (Conf ${ticket.conf}/100, need ≥60 & range <85%)`;
+        else if (def.id === 'smc_sniper') { const _s = analyzeSmc15m(mp); reasons[def.id] = !_s ? 'Need 5+ candles (deploy app-script.gs v25)' : `No active trap/FVG retest (${_s.structure})`; }
         return;
       }
       const pick = pickBotStrike(oc, sig.side, def.strikeMode);
@@ -5034,7 +5250,7 @@
     return `
       <div class="card" style="margin-bottom:16px">
         <div class="sec-h" style="margin-top:0">
-          <div><h2><i class="fas fa-robot txt-sky"></i> 5-Bot NIFTY Options Arena vs You</h2><div class="txt-dim" style="font-size:.72rem">Each bot starts with <b>${fmtINR(bots.capital)}</b> · Fixed 1 lot · Max 3 trades/day · Same 0.5% slippage + real F&amp;O charges · Strictly paper (₹0 risk).</div></div>
+          <div><h2><i class="fas fa-robot txt-sky"></i> 6-Bot NIFTY Options Arena vs You</h2><div class="txt-dim" style="font-size:.72rem">Each bot starts with <b>${fmtINR(bots.capital)}</b> · Fixed 1 lot · Max 3 trades/day · Same 0.5% slippage + real F&amp;O charges · Strictly paper (₹0 risk).</div></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="btn sm prim" onclick="TK.runBotsNow(false)"><i class="fas fa-play"></i> Run Bots Now</button>
             <button type="button" class="btn sm" onclick="TK.runBotsNow(true)" title="Test entry rules even outside 09:20–15:10 IST"><i class="fas fa-vial txt-amber"></i> Test-Run</button>
@@ -5166,7 +5382,7 @@
       </div>
 
       <div class="sub-tabs" role="tablist">
-        <button type="button" class="sub-tab ${pTab === 'arena' ? 'on' : ''}" onclick="TK.setPaperTab('arena')"><i class="fas fa-robot"></i><span>5-Bot Arena vs You</span><small>5×₹50K</small></button>
+        <button type="button" class="sub-tab ${pTab === 'arena' ? 'on' : ''}" onclick="TK.setPaperTab('arena')"><i class="fas fa-robot"></i><span>6-Bot Arena vs You</span><small>6×₹50K</small></button>
         <button type="button" class="sub-tab ${pTab === 'manual' ? 'on' : ''}" onclick="TK.setPaperTab('manual')"><i class="fas fa-hand-pointer"></i><span>Manual Paper Desk</span>${pp.open.length ? `<small>${pp.open.length}</small>` : ''}</button>
       </div>
 
@@ -7135,10 +7351,26 @@
       renderPaperDesk(document.getElementById('viewRoot'));
       toast(`Bots evaluated: ${r.entered} entered · ${r.exited} exited · ${r.updated} repriced${!ignoreClock && !r.entered ? ' (outside 09:20–15:10 IST? Try Test-Run!)' : ''}`, r.entered || r.exited ? 'win' : 'xp');
     },
+    copySmcToNextDayPlan: () => {
+      const mp = loadMpCache(ui.market.underlying || 'NIFTY');
+      const smc = analyzeSmc15m(mp);
+      if (!smc) { toast('Load 15m candles first to generate the next-day SMC plan!', 'loss'); return; }
+      const nxt = smc.nextDay;
+      state.prePlans[nxt] = {
+        direction: smc.bias === 'CE' ? 'BULLISH' : smc.bias === 'PE' ? 'BEARISH' : 'RANGE',
+        bias: `SMC ${smc.structure.replace('_', ' ')} · ${smc.headline}`,
+        levels: `CE: ${smc.cePlan.zone.low}–${smc.cePlan.zone.high} (SL ${smc.cePlan.sl}, T1 ${smc.cePlan.t1}) | PE: ${smc.pePlan.zone.low}–${smc.pePlan.zone.high} (SL ${smc.pePlan.sl}, T1 ${smc.pePlan.t1})`,
+        focus: smc.latestTrap ? `${smc.latestTrap.type.replace('_', ' ')} + FVG Sniper` : '15m FVG / OB Pullback Sniper',
+        updatedAt: new Date().toISOString()
+      };
+      saveState();
+      toast(`Saved SMC Sniper Plan for ${nxt}!`, 'win');
+      openPreMarketModal(nxt);
+    },
     resetBots: () => {
-      const cap = Number(prompt('Reset all 5 bots starting capital (₹ each) and clear bot logs?', String(ensureBotsState().capital || 50000)));
+      const cap = Number(prompt('Reset all 6 bots starting capital (₹ each) and clear bot logs?', String(ensureBotsState().capital || 50000)));
       if (!cap || cap < 1000) return;
-      state.bots = { capital: cap, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true }, open: {}, closed: [] };
+      state.bots = { capital: cap, enabled: { pcr_trend: true, hw_flip: true, vol_mom: true, trap_fade: true, consensus: true, smc_sniper: true }, open: {}, closed: [] };
       saveState();
       renderPaperDesk(document.getElementById('viewRoot'));
       toast(`All 5 bots reset to ${fmtINR(cap)} each!`, 'xp');

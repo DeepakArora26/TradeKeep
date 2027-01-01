@@ -830,6 +830,7 @@ body.light .pd-red .pd-tbl thead th{color:#991b1b}
 .tk-tab-pane.on{display:block;animation:tkFadeIn .16s ease}
 @keyframes tkFadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @media (max-width:600px){.sub-tab{padding:7px 11px;font-size:.73rem}}
+.smc-plan-box{background:var(--chip);border:1px solid var(--line-s);border-radius:13px;padding:12px;margin:10px 0 12px}
 .pd-calc-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
 .pd-calc-bar label{display:flex;flex-direction:column;gap:4px;font-size:.66rem;text-transform:uppercase;color:var(--dim);font-weight:700;min-width:150px}
 .pd-calc-bar select,.pd-calc-bar input{padding:7px 10px;border-radius:9px;border:1px solid var(--line-s);background:var(--chip);color:var(--text);font-size:.82rem;font-weight:600;outline:none}
